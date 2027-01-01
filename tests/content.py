@@ -37,7 +37,8 @@ img = TMP + "/v.img"; open(img, "wb").write(out)
 files, *_ = compare(f"{len(H)} files of every type, by content alone", H, img, states=("carved",), named=False)
 odd = {f["name"]: f["size"] for f in files.values() if f["size"] not in {os.path.getsize(p(n)) for n in H}}; check("nothing invented", not odd, odd)
 ext = {os.path.getsize(p(n)): n.rsplit(".")[-1] for n in H}; bad = {(ext[f["size"]], f["ext"]) for f in files.values() if f["size"] in ext and ext[f["size"]] != f["ext"]}; print("  named differently:", sorted(bad))
-n = len(files); panic = 0
+for at, magic, word in ((3, b"ReFS\0\0\0\0", "ReFS"), (0, b"LUKS\xba\xbe", "LUKS"), (4096, b"SPACEDB ", "Storage Space"), (128 << 10, struct.pack("<Q", 0xbab10c), "ZFS")):
+    b = bytearray(1 << 20); b[at:at + len(magic)] = magic; open(img, "wb").write(b); check(f"{word} is named as the reason", any(word in e.get("text", "") for e in scan(img, "--quick")[2]))
 def fuzz(k):
     r = random.Random(k); b = bytearray(out)
     for _ in range(4000): b[r.randrange(len(b))] = r.choice((0, 255, r.randrange(256)))

@@ -131,6 +131,14 @@ pub fn opaque(b: &[u8]) -> Option<&'static str> {
         Some("LUKS-encrypted")
     } else if has(b, 88, b"CS\x01\x00") {
         Some("CoreStorage (legacy FileVault or Fusion)")
+    } else if has(b, 3, b"ReFS\0\0\0\0") {
+        Some("ReFS, which xdisk cannot read by name; the deep scan can find files by content")
+    } else if has(b, 4096, b"SPACEDB ") {
+        Some("part of a Windows Storage Space, which xdisk cannot assemble")
+    } else if has(b, 3072, b"PRIVHEAD") {
+        Some("a Windows dynamic disk, which xdisk cannot assemble")
+    } else if (128..256).any(|k| le64(b, k * 1024) == 0x00ba_b10c || be64(b, k * 1024) == 0x00ba_b10c) {
+        Some("ZFS, which xdisk cannot read by name. If its server still runs, look at its snapshots")
     } else {
         None
     }

@@ -220,7 +220,7 @@ impl<'a> Scan<'a> {
             match guard(|| fs::open(self.src, p.start)) {
                 Some(v) => self.volume(v, false),
                 None => {
-                    if let Some(w) = fs::opaque(&self.src.get(p.start, 4096)) {
+                    if let Some(w) = fs::opaque(&self.src.get(p.start, 256 << 10)) {
                         self.note(format!("Partition at {} MB is {w}.", p.start >> 20));
                     } else if let Some(t) = src.pieces.iter().find(|q| src.pieces.len() > 1 && (q.at, q.len) == (p.start, p.len)).map(|q| &q.title) {
                         // What an array or volume group left over is not worth a word.
