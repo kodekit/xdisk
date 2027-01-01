@@ -120,6 +120,23 @@ def snapshot():
     check("snapshot finds exactly the deleted files", {f["name"] for e in ev if e["t"] == "files" for f in e["items"]} == {"photo.jpg", "report.pdf"})
     root, *_ = recover("", s); check("snapshot recovery is exact", {H["photo.jpg"], H["report.pdf"]} <= set(hashes(root).values()))
 
+def bad_sectors():
+    """Real I/O errors: only the unreadable sectors may be lost."""
+    so = TMP + "/bad.so"; sh("cc", "-shared", "-fPIC", "-o", so, os.path.join(os.path.dirname(__file__), "badsectors.c"), "-ldl")
+    img = raw(TMP + "/sick.img", 24); data = bytearray(random.Random(4).randbytes(24 << 20)); open(img, "wb").write(data)
+    env = {**os.environ, "LD_PRELOAD": so}; out = TMP + "/copy.img"
+    r = subprocess.run([ENGINE, "image", "--source", img, "--out", out], capture_output=True, text=True, env=env); ev = json.loads(r.stdout.splitlines()[-1])
+    for a, b in ((2000, 2008), (9000, 9001)): data[a * 512:b * 512] = bytes((b - a) * 512)
+    check("imaging loses only the bad sectors", open(out, "rb").read() == data and ev["bad"] == 9 * 512 and ev["complete"], ev)
+    check("bad areas stay documented", os.path.exists(out + ".map"))
+    # Resume: pretend the run stopped at 10 MB, and damage what follows in the copy.
+    m = json.load(open(out + ".map")); m["pos"] = 10 << 20; json.dump(m, open(out + ".map", "w"))
+    with open(out, "r+b") as f: f.seek(10 << 20); f.write(b"x" * (14 << 20))
+    subprocess.run([ENGINE, "image", "--source", img, "--out", out], capture_output=True, env=env)
+    check("imaging resumes", open(out, "rb").read() == data)
+    r = subprocess.run([ENGINE, "scan", "--source", img, "--session", TMP + "/b.s"], capture_output=True, text=True, env=env)
+    check("scan survives bad sectors and says so", r.returncode == 0 and "could not be read" in r.stdout, r.stdout[-400:])
+
 def fuzz(seed):
     """Corrupt metadata must never crash the engine, hang it, or exhaust memory."""
     rnd = random.Random(seed); img = raw(TMP + "/fuzz.img", 40)
@@ -144,7 +161,7 @@ def fuzz0(): fuzz(0)
 def fuzz1(): fuzz(1)
 def fuzz2(): fuzz(2)
 
-ALL = [fat32, fat16, ntfs, carving, fragments, honesty, snapshot, fuzz0, fuzz1, fuzz2]
+ALL = [fat32, fat16, ntfs, carving, fragments, honesty, snapshot, bad_sectors, fuzz0, fuzz1, fuzz2]
 if len(sys.argv) > 1:
     globals()[sys.argv[1]](); finish()
 def one(f):

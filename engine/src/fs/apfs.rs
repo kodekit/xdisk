@@ -274,7 +274,7 @@ fn path(mut p: u64, maps: &[&HashMap<u64, (u64, String)>]) -> String {
 fn layout(all: &mut [Ext], i: &Ino, g: (u64, u64, u64)) -> Vec<Extent> {
     let (base, bs, size) = g;
     // Preferred per position: newest at or before the inode, else the oldest after it.
-    all.sort_by_key(|e| (e.pos, if e.xid <= i.xid { i.xid - e.xid } else { u64::MAX / 2 + (e.xid - i.xid) }));
+    all.sort_by_key(|e| (e.pos, e.xid > i.xid, e.xid.abs_diff(i.xid)));
     let (mut v, mut pos) = (Vec::new(), 0u64);
     while pos < i.size {
         let k = all.partition_point(|e| e.pos < pos);
