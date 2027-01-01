@@ -13,6 +13,24 @@ pub struct Geo {
     stray: HashMap<u64, Rec>,
 }
 
+impl Geo {
+    /// Whether the file table holds records all the way through.
+    pub fn intact(&self, src: &Source) -> Option<bool> {
+        let (mut seen, mut good) = (0, 0);
+        let total = self.mft.total() / self.rec as u64;
+        for (at, len) in self.mft.list() {
+            let n = len / self.rec as u64;
+            let take = (n as u128 * 600 / total.max(1) as u128).max(1) as u64;
+            for i in 0..take.min(n) {
+                let b = src.get(at + n * i / take.min(n) * self.rec as u64, 16);
+                seen += 1;
+                good += (b.starts_with(b"FILE") || b.starts_with(b"BAAD") || is_zero(&b)) as u32;
+            }
+        }
+        (seen >= 20).then_some(good * 100 >= seen * 97)
+    }
+}
+
 #[derive(Default, Clone)]
 struct Rec {
     used: bool,

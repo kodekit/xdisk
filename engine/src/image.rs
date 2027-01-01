@@ -23,9 +23,18 @@ struct Map {
     bad: Vec<(u64, u64)>,
 }
 
-pub fn run(source: &str, out: &str) -> io::Result<()> {
-    // One disk as it is, without assembling anything.
-    let src = Source::new(crate::storage::device(source)?);
+pub fn run(sources: &[String], raid: Option<&str>, out: &str) -> io::Result<()> {
+    let src = match (sources, raid) {
+        // One disk as it is, without assembling anything.
+        ([one], None) => Source::new(crate::storage::device(one)?),
+        _ => {
+            let s = crate::storage::open(sources, raid.unwrap_or(""))?;
+            if s.pieces.len() != 1 {
+                return Err(err("These disks do not form one volume. Image them one by one."));
+            }
+            s
+        }
+    };
     let mp = format!("{out}.map");
     let print = fingerprint(&src);
     let (mut m, resumed) = match fs::read(&mp) {

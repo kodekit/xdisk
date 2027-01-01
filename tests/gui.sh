@@ -4,7 +4,17 @@ set -uo pipefail
 cd "$(dirname "$0")/.."; OUT=${1:-shots}; mkdir -p "$OUT"; T=$(mktemp -d)
 python3 tests/corpus.py "$T/corpus"
 hdiutil create -quiet -size 200m -fs APFS -volname "Camera Card" -layout GPTSPUD "$T/card.dmg"
-M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); mkdir -p "$M/Trip"; cp -R "$T/corpus/" "$M/Trip/"; cp "$T/corpus/photo.jpg" "$M/kept.jpg"; sync
+M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); mkdir -p "$M/Trip"; cp -R "$T/corpus/" "$M/Trip/"; cp "$T/corpus/photo.jpg" "$M/kept.jpg"
+# Live files, as any real volume has.
+python3 - "$M" <<'PY'
+import os, struct, sys, zlib
+def part(k, d): return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+os.mkdir(sys.argv[1] + "/Kept")
+for i in range(60):
+    rows = b"".join(b"\0" + os.urandom(300) for _ in range(100 + i))
+    open(f"{sys.argv[1]}/Kept/{i}.png", "wb").write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", 100, 100 + i, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
+PY
+sync
 hdiutil detach -quiet "$M"; M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); rm -rf "$M/Trip"; sync; hdiutil detach -quiet "$M"
 hdiutil convert -quiet "$T/card.dmg" -format UDTO -o "$T/card"; mv "$T/card.cdr" "$T/card.raw"
 shot() { screencapture -x "$OUT/$1.png"; }
@@ -57,7 +67,7 @@ mkdir "$T/raid"
 "$APP" -RecoverTo "$T/raid" --raid "$T/disk 1.img" "$T/disk 2.img" "$T/disk 4.img" & P=$!; for i in $(seq 30); do sleep 1; ui 'get position of window 1' >/dev/null 2>&1 && break; done; sleep 4
 ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 700}"; sleep 1
 press Check; sleep 8; shot 7-raid
-press Scan; sleep 10; shot 8-raid-results
+press 'Deep Scan'; sleep 10; shot 8-raid-results
 press "Select All Shown"; sleep 1; press "Recover…"; sleep 6; shot 9-raid-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
 press Close; sleep 1; press Back; sleep 1; press 'Network & NAS'; sleep 2; shot 10-network

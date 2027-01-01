@@ -32,6 +32,10 @@ pub struct Found {
     /// Files whose contents checked out in a trial.
     pub files: usize,
     pub bad: usize,
+    /// Files listed by the volumes this layout gives.
+    pub all: usize,
+    /// Whether that is about as many as the file system says it holds, if it says.
+    pub whole: Option<bool>,
     pub sure: bool,
 }
 
@@ -272,7 +276,7 @@ fn geoms(n: usize, r: &Redundancy, missing: usize) -> Vec<Geom> {
 fn fit(g: &Geom, n: usize, votes: &[Vote], off: u64) -> Vec<(u32, Vec<Option<usize>>)> {
     let table = g.table();
     let mut h: HashMap<(u8, i64), Vec<u32>> = HashMap::new();
-    for v in votes.iter().filter(|v| v.off >= off && (!v.twin || matches!(g.level, 0 | 10))) {
+    for v in votes.iter().filter(|v| v.off >= off && (!v.twin || g.level == 10)) {
         for slot in 0..g.disks {
             if let Some(a) = g.address(&table, slot, v.off - off) {
                 let c = a.wrapping_sub(v.claim) as i64;
@@ -369,12 +373,19 @@ fn consistent(spec: &Spec, disks: &[Disk]) -> bool {
 }
 
 /// Assemble and read for real: files whose contents hold together, and files broken.
-fn trial(spec: &Spec, disks: &[Disk]) -> (usize, usize) {
-    let Some(r) = spec.build(disks) else { return (0, 0) };
+#[derive(Default, Clone, Copy)]
+struct Trial {
+    good: usize,
+    bad: usize,
+    all: usize,
+    whole: Option<bool>,
+}
+fn trial(spec: &Spec, disks: &[Disk]) -> Trial {
+    let mut t = Trial::default();
+    let Some(r) = spec.build(disks) else { return t };
     let src = Source::new(std::sync::Arc::new(r));
     let mut at = vec![0];
     at.extend(crate::storage::partitions(&src).iter().map(|p| p.start));
-    let (mut good, mut bad) = (0, 0);
     for b in at {
         let Some(v) = crate::scan::guard(|| fs::open(&src, b)) else { continue };
         let (mut g, mut n) = (0, 0);
@@ -391,10 +402,15 @@ fn trial(spec: &Spec, disks: &[Disk]) -> (usize, usize) {
                 break;
             }
         }
-        good += g;
-        bad += n;
+        t.good += g;
+        t.bad += n;
+        let here = v.files.iter().filter(|f| f.state == crate::model::State::Existing).count();
+        t.all += here;
+        if let Some(w) = fs::complete(&src, &v, here) {
+            t.whole = Some(w && t.whole != Some(false));
+        }
     }
-    (good, bad)
+    t
 }
 
 /// Disks joined end to end: each disk's constant is where it begins.
@@ -409,8 +425,14 @@ fn linear(disks: &[Disk], votes: &[Vote]) -> Option<Found> {
         at.sort_unstable();
         if at.len() == disks.len() && at.windows(2).all(|w| (w[1].0 - w[0].0) as u64 == disks[w[0].1].len()) {
             let agree = at.iter().map(|a| a.2).sum();
+            // Nothing is out of place on such a disk but for old copies. A few blocks that
+            // happen to fit are a coincidence.
+            let all = votes.iter().filter(|v| v.kind == k).count();
+            if agree < 20 || (agree as usize) * 2 < all {
+                continue;
+            }
             let spec = Spec { g: Geom { level: -1, layout: 0, chunk: 0, disks: at.len() }, order: at.iter().map(|a| Some(a.1)).collect(), offset: 0 };
-            return Some(Found { spec, agree, of: votes.len() as u32, next: 0, files: 0, bad: 0, sure: agree >= 20 });
+            return Some(Found { spec, agree, of: votes.len() as u32, next: 0, files: 0, bad: 0, all: 0, whole: None, sure: true });
         }
     }
     None
@@ -481,10 +503,11 @@ pub fn run(disks: &[Disk], say: &dyn Fn(&str)) -> Vec<Found> {
         let r = redundancy(disks, off);
         if r.all_same && out.is_empty() {
             let spec = Spec { g: Geom { level: 1, layout: 0, chunk: 0, disks: n }, order: (0..n).map(Some).collect(), offset: 0 };
-            return vec![Found { spec, agree: 0, of: 0, next: 0, files: 0, bad: 0, sure: true }];
+            return vec![Found { spec, agree: 0, of: 0, next: 0, files: 0, bad: 0, all: 0, whole: None, sure: true }];
         }
         let mut list = geoms(n, &r, 0);
         list.extend(geoms(n, &r, 1));
+        list.extend(geoms(n, &r, 2));
         let fits: Vec<(Geom, u32, Vec<Option<usize>>)> = std::thread::scope(|s| {
             let k = threads();
             let (list, all) = (&list, &all);
@@ -492,44 +515,53 @@ pub fn run(disks: &[Disk], say: &dyn Fn(&str)) -> Vec<Found> {
             h.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
         });
         let top = fits.iter().map(|f| f.1).max().unwrap_or(0);
-        let mut now: Vec<Found> = fits.into_iter().filter(|f| f.1 >= 4 && f.1 * if f.0.parity() > 0 { 5 } else { 2 } >= top).map(|(g, agree, order)| Found { spec: Spec { g, order, offset: off }, agree, of: all.len() as u32, next: 0, files: 0, bad: 0, sure: false }).collect();
+        let mut now: Vec<Found> = fits.into_iter().filter(|f| f.1 >= 4 && f.1 * if f.0.parity() > 0 { 5 } else { 2 } >= top).map(|(g, agree, order)| Found { spec: Spec { g, order, offset: off }, agree, of: all.len() as u32, next: 0, files: 0, bad: 0, all: 0, whole: None, sure: false }).collect();
         now.sort_by_key(|f| std::cmp::Reverse(f.agree));
         // An array that only lacks its parity disk reads the same without it.
         now.retain(|f| f.spec.g.parity() == 0 || (0..f.spec.g.disks).all(|d| f.spec.order[d].is_some() || f.spec.g.table().iter().any(|r| r[d].is_some())));
         now.truncate(600);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let list = &now;
-        let res: Vec<(usize, (usize, usize))> = std::thread::scope(|s| {
+        let res: Vec<(usize, Trial)> = std::thread::scope(|s| {
             let h: Vec<_> = (0..threads()).map(|_| s.spawn(|| {
                 let mut v = vec![];
                 while t0.elapsed().as_secs() < 90 {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(f) = list.get(i) else { break };
-                    v.push((i, if consistent(&f.spec, disks) { trial(&f.spec, disks) } else { (0, 0) }));
+                    v.push((i, if consistent(&f.spec, disks) { trial(&f.spec, disks) } else { Trial::default() }));
                 }
                 v
             })).collect();
             h.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
         });
         for (i, r) in res {
-            (now[i].files, now[i].bad) = r;
+            (now[i].files, now[i].bad, now[i].all, now[i].whole) = (r.good, r.bad, r.all, r.whole);
         }
         if std::env::var_os("XDISK_DEBUG").is_some() {
             eprintln!("offset {off}: {} candidates, {:.1} s", now.len(), t0.elapsed().as_secs_f32());
-            now.iter().filter(|f| f.files > 0).take(12).for_each(|f| eprintln!("  {} agree {} files {} bad {}", f.spec, f.agree, f.files, f.bad));
+            now.iter().filter(|f| f.files > 0).take(12).for_each(|f| eprintln!("  {} agree {} files {} bad {} all {} whole {:?}", f.spec, f.agree, f.files, f.bad, f.all, f.whole));
         }
         out.extend(now);
         rank(&mut out);
-        if out.first().is_some_and(|f| f.sure) || t0.elapsed().as_secs() > 120 {
+        if out.first().is_some_and(proven) || t0.elapsed().as_secs() > 120 {
             break;
         }
     }
-    if !out.first().is_some_and(|f| f.sure) {
-        // Nothing much records its position. Try every order and see whether files come out.
+    if !out.first().is_some_and(proven) {
+        // Too little records its position, or a better arrangement may exist. Try every order and see whether files come out.
         say("Trying every order");
         out.extend(blind(disks));
         rank(&mut out);
     }
+    out.truncate(12);
+    // Two names may describe the same array.
+    let top = out.first().and_then(|f| f.spec.build(disks));
+    let mut i = 0;
+    out.retain(|f| {
+        i += 1;
+        i == 1 || !top.as_ref().zip(f.spec.build(disks)).is_some_and(|(a, b)| equal(a, &b))
+    });
+    rank(&mut out);
     out.truncate(5);
     out
 }
@@ -537,16 +569,40 @@ pub fn run(disks: &[Disk], say: &dyn Fn(&str)) -> Vec<Found> {
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
-fn rank(v: &mut [Found]) {
+/// Whether two arrangements give the same contents, by samples all over them.
+fn equal(a: &crate::raid::Raid, b: &crate::raid::Raid) -> bool {
+    let n = a.len();
+    n == b.len() && (0..2000u64).all(|i| {
+        let o = if i < 1000 { i * 4096 } else { (n as u128 * (i - 1000) as u128 / 1000) as u64 / 4096 * 4096 };
+        a.get(o, 4096) == b.get(o, 4096)
+    })
+}
+
+/// Good enough to stop looking. Small files open under wrong layouts too, wherever their
+/// stripe happens to be in place, so a number of files alone is not.
+fn proven(f: &Found) -> bool {
+    f.sure && (f.whole == Some(true) || f.agree as u64 * 10 > f.next as u64 * 13)
+}
+fn rank(v: &mut Vec<Found>) {
+    // The same layout may have come up twice.
+    let mut seen = std::collections::HashMap::new();
+    for f in v.iter() {
+        let a: &mut u32 = seen.entry(f.spec.to_string()).or_default();
+        *a = (*a).max(f.agree);
+    }
+    v.retain_mut(|f| seen.remove(&f.spec.to_string()).map(|a| f.agree = a).is_some());
     let gaps = |f: &Found| f.spec.order.iter().filter(|d| d.is_none()).count();
-    let points = |f: &Found| f.files as i64 - 20 * f.bad as i64;
+    // How much of the volume a layout makes readable, going by the files tried.
+    let points = |f: &Found| (f.all.max(f.files) * f.files / (f.files + f.bad).max(1)) as i64 - 20 * f.bad as i64;
     v.sort_by_key(|f| (std::cmp::Reverse(points(f)), std::cmp::Reverse(f.agree), gaps(f)));
     let next = v.get(1).map_or((0, 0), |f| (f.agree, points(f)));
     if let Some(f) = v.first_mut() {
         f.next = next.0;
         // Files that open are the proof. A tie between two geometries is not.
         let clear = points(f) * 10 > next.1.max(0) * 11 || f.agree as u64 * 10 > next.0 as u64 * 13;
-        f.sure = f.files >= 8 && f.bad * 50 <= f.files && clear;
+        // The volume's own counters or checksums must agree; without any, the positions must.
+        let fits = f.whole.unwrap_or(f.agree >= 20 && f.agree as u64 * 10 > next.0 as u64 * 13);
+        f.sure = f.files >= 8 && f.bad * 50 <= f.files && clear && fits;
     }
 }
 
@@ -554,8 +610,11 @@ fn blind(disks: &[Disk]) -> Vec<Found> {
     let t0 = std::time::Instant::now();
     let r = redundancy(disks, 0);
     let mut out = every_order(disks, geoms(disks.len(), &r, 0), 0, t0);
-    if !out.iter().any(|f| f.files >= 8 && f.bad == 0) {
+    if !out.iter().any(|f| f.files >= 8 && f.bad == 0 && f.whole != Some(false)) {
         out.extend(every_order(disks, geoms(disks.len(), &r, 1), 1, t0));
+    }
+    if disks.len() <= 3 && !out.iter().any(|f| f.files >= 8 && f.bad == 0 && f.whole != Some(false)) {
+        out.extend(every_order(disks, geoms(disks.len(), &r, 2), 2, t0));
     }
     out
 }
@@ -568,6 +627,8 @@ fn every_order(disks: &[Disk], geoms: Vec<Geom>, missing: usize, t0: std::time::
             return vec![];
         }
     }
+    // Missing disks are all alike.
+    orders.retain(|o| o.iter().filter(|d| **d >= here).is_sorted());
     // The member with the partition table or boot sector comes first in most layouts.
     let starts: Vec<usize> = (0..here).filter(|d| has(&disks[*d].get(0, 2048), 510, b"\x55\xAA") || fs::known(&disks[*d].get(0, 4096))).collect();
     let mut out: Vec<Found> = vec![];
@@ -581,9 +642,9 @@ fn every_order(disks: &[Disk], geoms: Vec<Geom>, missing: usize, t0: std::time::
                 continue;
             }
             let spec = Spec { g, order: o.iter().map(|d| (*d < here).then_some(*d)).collect(), offset: 0 };
-            let (files, bad) = trial(&spec, disks);
-            if files > 0 {
-                out.push(Found { spec, agree: 0, of: 0, next: 0, files, bad, sure: false });
+            let t = trial(&spec, disks);
+            if t.good > 0 {
+                out.push(Found { spec, agree: 0, of: 0, next: 0, files: t.good, bad: t.bad, all: t.all, whole: t.whole, sure: false });
             }
         }
     }

@@ -59,4 +59,23 @@ def unrelated():
     fs_, *_ = compare("unrelated disks scanned side by side", H, [a, b], "--quick")
     s = TMP + "/n.x"; engine("scan", "--quick", "--source", a, "--source", b, "--raid", "none", "--session", s); e = engine("recover", "--session", s, "--source", b, "--source", a, "--dest", TMP + "/apart")[-1]; check("disks kept apart are recovered", e["failed"] == 0 and not set(H.values()) - set(hashes(TMP + "/apart").values()), e)
     check("both disks are listed", {f["fs"] for f in fs_.values()} == {"ext4", "NTFS"}, {f["fs"] for f in fs_.values()})
-main([handover, unrelated, t0, t1, t2, t3, t4, t5, t6, t7, t8], __file__)
+def chance():
+    """Random arrays, some of them beyond rescue. Whatever is called sure has to give the
+    original back byte for byte; judged by contents, as two layouts can be the same."""
+    img = {}
+    for k in ("ext4", "ntfs", "btrfs", "xfs", "fat32"):
+        p = raw(f"{TMP}/{k}.img", 320 if k == "xfs" else 160); make(k, p); img[k] = open(p, "rb").read(); os.remove(p)
+    seed = int(os.environ.get("SEED", time.time())); rnd = random.Random(seed); print("       seed", seed)
+    t0 = time.time(); n = sure = able = 0
+    while time.time() - t0 < 60:
+        k = rnd.choice(list(img)); level = rnd.choice((0, 5, 5, 6)); disks = rnd.choice({0: (2, 3, 4), 5: (3, 4, 5), 6: (4, 5)}[level]); spare = {0: 0, 5: 1, 6: 2}[level]
+        lay = rnd.choice(("ls", "la", "rs", "ra")) if level else "-"; kb = rnd.choice((4, 16, 64, 128, 512, 1024)); gone = min(rnd.choice((0, 1, spare, spare + 1)), disks - 2)
+        order = rnd.sample(range(disks), disks - gone); parts = stripe(img[k], level, lay, kb << 10, disks); paths = []
+        for i, d in enumerate(order): paths.append(f"{TMP}/c{i}"); open(paths[-1], "wb").write(parts[d])
+        top = (engine("raid", *sources(paths))[-1]["layouts"] or [{"sure": False}])[0]; n += 1; able += gone <= spare; what = f"{k} RAID{level} {lay} {kb}K x{disks} {order}"
+        if top["sure"]:
+            x = TMP + "/whole"; engine("image", *sources(paths), "--raid", top["spec"], "--out", x); got = open(x, "rb").read(len(img[k])); os.remove(x); sure += 1
+            if got != img[k]: check(f"{what} called sure: {top['spec']}", False, top)
+        elif gone <= spare: print("       not sure:", what, top)
+    check(f"{n} random arrays: {sure} solved of {able} that can be, none wrong", sure * 10 >= able * 9)
+main([chance, handover, unrelated, t0, t1, t2, t3, t4, t5, t6, t7, t8], __file__)

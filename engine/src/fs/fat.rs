@@ -14,6 +14,10 @@ pub struct Geo {
 }
 
 impl Geo {
+    /// Clusters in use.
+    pub fn taken(&self) -> u64 {
+        self.fat.iter().skip(2).take(self.n as usize).filter(|e| **e != 0).count() as u64
+    }
     fn off(&self, c: u32) -> u64 {
         self.data + (c as u64 - 2) * self.cl
     }

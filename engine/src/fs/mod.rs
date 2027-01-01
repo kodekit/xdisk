@@ -144,6 +144,31 @@ pub fn opaque(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Does a volume hold about what its own counters or checksums say? None if it cannot tell.
+pub fn complete(src: &Source, v: &Volume, files: usize) -> Option<bool> {
+    let live = |cl: u64| v.files.iter().filter(|f| f.state == crate::model::State::Existing).map(|f| f.size.div_ceil(cl.max(1))).sum::<u64>();
+    // What is there, what should be, and the percentage that will do. Folders and links
+    // count as well on most, so not all of them are files.
+    let (have, want, least) = match &v.deep {
+        Deep::Ext(_) => {
+            let b = src.get(v.base + 1024, 64);
+            (files as u64, (le32(&b, 0) as u64).saturating_sub(le32(&b, 16) as u64 + 11), 45)
+        }
+        Deep::Xfs(_) => {
+            let b = src.get(v.base, 192);
+            (files as u64, be64(&b, 128).saturating_sub(be64(&b, 136) + 3), 45)
+        }
+        Deep::Hfs(_) => (files as u64, be32(&src.get(v.base + 1024, 64), 32) as u64, 80),
+        Deep::Apfs(c) => (files as u64, c.count, 80),
+        Deep::Fat(g) => (live(g.cl), g.taken(), 80),
+        Deep::Exfat(g) => (live(g.cl), g.taken(), 80),
+        Deep::Ntfs(g) => return g.intact(src),
+        Deep::None if v.kind == "Btrfs" => return btrfs::intact(src, v.base),
+        Deep::None => return None,
+    };
+    (want >= 20).then_some(have as u128 * 100 >= want as u128 * least)
+}
+
 /// Give a file without a name an extension that fits its contents.
 pub fn unnamed(src: &Source, f: &mut FileRec) {
     let rd = crate::model::FileRd::new(src, f);

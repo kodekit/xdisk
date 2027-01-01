@@ -41,6 +41,7 @@ for signing in and for sudo.
 Give --source once per disk for RAID and LVM: Linux arrays assemble themselves, others are
 worked out from their contents. --raid level,layout,stripe,order[,+start] sets them by hand
 (raid5,ls,64K,0/1/-/2 has its third disk missing); --raid none keeps the disks apart.
+With several disks, image writes the volume they form.
 --full also scans space that the file system marks as in use.
 Without --ids, recover takes every deleted, lost or carved file that has a chance.
 Output is one JSON object per line.";
@@ -165,7 +166,7 @@ fn run() -> io::Result<()> {
             let out = get("out")?;
             let p = std::path::Path::new(out).parent().filter(|p| !p.as_os_str().is_empty());
             recover::guard_dest(&devices, &p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(".".into()))?;
-            image::run(get("source")?, out)?;
+            image::run(sources, opt("raid"), out)?;
         }
         "snapdiff" => snapshot::run(get("snapshot")?, get("live")?, opt("sub").unwrap_or("Users"), get("session")?)?,
         "share" => snapshot::share(get("source")?, get("session")?)?,

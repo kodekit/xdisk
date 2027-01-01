@@ -169,6 +169,8 @@ pub struct Ctx {
     pub base: u64,
     pub size: u64,
     pub bs: u64,
+    /// Files, as counted by the volumes themselves.
+    pub count: u64,
     vols: Vec<Vol>,
     owner: HashMap<u64, usize>,
     seen: HashSet<u64>,
@@ -178,7 +180,7 @@ impl Ctx {
     /// Context for a container whose superblock is gone.
     pub fn lost(base: u64, size: u64) -> Ctx {
         let v = Vol { title: "Lost APFS volume".into(), born: u64::MAX, live: HashSet::new(), dirs: HashMap::new(), stale: Default::default(), undated: Tables::default() };
-        Ctx { base, size, bs: 4096, vols: vec![v], owner: HashMap::new(), seen: HashSet::new() }
+        Ctx { base, size, bs: 4096, count: 0, vols: vec![v], owner: HashMap::new(), seen: HashSet::new() }
     }
 
     /// Deep pass: checksum-verified leaf node not in any live tree.
@@ -405,7 +407,7 @@ pub fn open(src: &Source, base: u64, sb: &[u8]) -> Option<Volume> {
     let nx = best?;
     let top = pool.omap(le64(&nx, 160));
     let mut out = Volume { kind: "APFS", base, size, ..Default::default() };
-    let mut ctx = Ctx { base, size, bs: bs as u64, vols: vec![], owner: HashMap::new(), seen: HashSet::new() };
+    let mut ctx = Ctx { base, size, bs: bs as u64, count: 0, vols: vec![], owner: HashMap::new(), seen: HashSet::new() };
     out.alloc.push(base, bs as u64);
     let (mut labels, mut files) = (Vec::new(), Vec::new());
     for k in 0..(le32(&nx, 180) as usize).min(100) {
@@ -425,6 +427,7 @@ pub fn open(src: &Source, base: u64, sb: &[u8]) -> Option<Volume> {
             ));
             continue;
         }
+        ctx.count = ctx.count.saturating_add(le64(&ap, 184));
         let omap = pool.omap(le64(&ap, 128));
         let idx = ctx.vols.len();
         let root = le64(&ap, 136);

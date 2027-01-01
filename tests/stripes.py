@@ -18,13 +18,13 @@ def stripe(data, level, layout, chunk, n):
                 x = 0
                 for b in c: x ^= int.from_bytes(b, "little")
                 disks[p][r * chunk:(r + 1) * chunk] = x.to_bytes(chunk, "little")
-                if q is not None: disks[q][r * chunk:(r + 1) * chunk] = qsum(c, chunk)
+                if q is not None: disks[q][r * chunk:(r + 1) * chunk] = qsum([c[where.index((q + 1 + i) % n)] for i in range(n) if (q + 1 + i) % n in where], chunk)
         for i, d in enumerate(where): disks[d][r * chunk:(r + 1) * chunk] = c[i]
     return disks
 
 M7 = M8 = None
 def qsum(c, chunk):
-    """Q = sum of g^i * D_i, by Horner's rule on big integers, eight bits per lane."""
+    """Q = sum of g^i * D_i, counted from the disk after Q, by Horner's rule on big integers, eight bits per lane."""
     global M7, M8
     ones = int.from_bytes(b"\x01" * chunk, "little"); q = 0
     for b in reversed(c):

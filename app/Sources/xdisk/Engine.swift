@@ -63,6 +63,12 @@ struct Layout: Decodable, Hashable, Identifiable {
     let agree, of, files, bad: Int
     let sure: Bool
     var id: String { spec }
+    /// The order of the disks, which tells similar layouts apart.
+    var arrangement: String {
+        let p = spec.split(separator: ",")
+        let order = p.count > 3 ? p[3].split(separator: "/").map { Int($0).map { "\($0 + 1)" } ?? "missing" }.joined(separator: ", ") : ""
+        return (p.count > 1 && p[1] != "-" ? "\(p[1]), " : "") + "order \(order)"
+    }
 }
 struct RemoteDisk: Decodable, Hashable, Identifiable {
     let path, name, kind, level, used_by, mount: String

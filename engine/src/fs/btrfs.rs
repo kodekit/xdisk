@@ -74,7 +74,8 @@ fn superblock(src: &Source, base: u64) -> Option<Vec<u8>> {
         .max_by_key(|b| le64(b, 72))
 }
 
-pub fn open(src: &Source, base: u64) -> Option<Volume> {
+/// The superblock, where everything lies, and how many disks are not there.
+fn geometry(src: &Source, base: u64) -> Option<(Vec<u8>, Geo, u64)> {
     let sb = superblock(src, base)?;
     let mut g = Geo { fsid: sb[32..48].try_into().ok()?, node: le32(&sb, 148) as usize, crc: le16(&sb, 196) == 0, devs: HashMap::new(), chunks: BTreeMap::new() };
     let meta: [u8; 16] = if le64(&sb, 188) & 0x400 != 0 { sb[571..587].try_into().ok()? } else { g.fsid };
@@ -103,12 +104,6 @@ pub fn open(src: &Source, base: u64) -> Option<Volume> {
         let n = g.chunk(le64(&sb, o + 9), &sb[o + 17..end]);
         o += 17 + n.max(80);
     }
-    let mut notes = vec![];
-    let count = le64(&sb, 136);
-    let lacking = count.saturating_sub(g.devs.len() as u64);
-    if lacking > 0 {
-        notes.push(format!("This Btrfs volume spans {count} disks and {lacking} of them {} missing. Add all of its disks for a complete result.", if lacking == 1 { "is" } else { "are" }));
-    }
     let mut chunk_leaves = vec![];
     g.walk(src, le64(&sb, 88), &mut HashSet::new(), &mut |_, b| chunk_leaves.push(b.to_vec()));
     for b in &chunk_leaves {
@@ -117,6 +112,55 @@ pub fn open(src: &Source, base: u64) -> Option<Volume> {
                 g.chunk(off, d);
             }
         }
+    }
+    let lacking = le64(&sb, 136).saturating_sub(g.devs.len() as u64);
+    Some((sb, g, lacking))
+}
+
+/// Whether the data matches the checksums the volume keeps of it.
+pub fn intact(src: &Source, base: u64) -> Option<bool> {
+    let (sb, g, _) = geometry(src, base)?;
+    let sector = le32(&sb, 144) as u64;
+    if !g.crc || !(4096..=65536).contains(&sector) {
+        return None;
+    }
+    let (mut root, mut sums) = (None, vec![]);
+    let mut ok = g.walk(src, le64(&sb, 80), &mut HashSet::new(), &mut |_, b| {
+        for (id, t, _, d) in items(b) {
+            if id == 7 && t == 132 && d.len() >= 239 {
+                root = Some(le64(d, 176));
+            }
+        }
+    });
+    // Every volume has this tree, so not finding it says something.
+    let Some(root) = root else { return Some(false) };
+    ok &= g.walk(src, root, &mut HashSet::new(), &mut |_, b| {
+        for (_, _, at, d) in items(b).filter(|i| i.1 == 128) {
+            // A few of each run are enough, and keep this small.
+            let n = d.len() / 4;
+            sums.extend((0..n).step_by((n / 16).max(1)).map(|i| (at.saturating_add(i as u64 * sector), le32(d, i * 4))));
+        }
+    });
+    let step = (sums.len() / 1000).max(1);
+    let (mut seen, mut good) = (0, 0);
+    for (at, sum) in sums.into_iter().step_by(step) {
+        seen += 1;
+        good += (0..4).filter_map(|m| g.place(at, sector, m)).any(|v| {
+            let b: Vec<u8> = v.iter().filter(|e| e.0 != HOLE).flat_map(|e| src.get(e.0, e.1 as usize)).collect();
+            !crc32c(!0, &b) == sum
+        }) as u32;
+    }
+    if !ok {
+        return Some(false);
+    }
+    (seen >= 20).then_some(good * 100 >= seen * 97)
+}
+
+pub fn open(src: &Source, base: u64) -> Option<Volume> {
+    let (sb, g, lacking) = geometry(src, base)?;
+    let mut notes = vec![];
+    if lacking > 0 {
+        notes.push(format!("This Btrfs volume spans {} disks and {lacking} of them {} missing. Add all of its disks for a complete result.", le64(&sb, 136), if lacking == 1 { "is" } else { "are" }));
     }
     if g.chunks.values().any(|c| c.kind & 0x180 != 0) && lacking > 0 {
         notes.push("It uses RAID 5 or 6. Parts on a missing disk are not calculated from parity.".into());

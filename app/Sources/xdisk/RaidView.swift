@@ -134,13 +134,21 @@ struct RaidView: View {
                 }
                 if raid.mode == .automatic { automatic } else { manual(raid.names(model.disks)) }
             }
-            Section {
-                row("Deep Scan", "Finds deleted files by name and by content in the assembled volume.", prominent: true) { scan(quick: false) }
-                row("Quick Scan", "Reads file system records only. A good test that the settings are right.") { scan(quick: true) }
-            }
-            .disabled(!raid.ready || raid.step != nil)
         }
         .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
+                HStack {
+                    Text("A quick scan reads file system records only, a good test of the settings.").font(.callout).foregroundStyle(.secondary)
+                    Spacer(minLength: 20)
+                    Button("Quick Scan") { scan(quick: true) }
+                    Button("Deep Scan") { scan(quick: false) }.buttonStyle(.borderedProminent)
+                }
+                .disabled(!raid.ready || raid.step != nil)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }.background(.bar)
+        }
         .navigationTitle("RAID & Multiple Disks")
         .navigationSubtitle(raid.count == 0 ? "" : "\(raid.count) chosen")
     }
@@ -168,7 +176,7 @@ struct RaidView: View {
                 Picker("Best matches", selection: $raid.choice) {
                     Text("Scan the disks separately").tag(Layout.ID?.none)
                     ForEach(raid.layouts) { l in
-                        Text("\(l.title)\(l.sure ? "" : " (uncertain)"): \(l.files) test files open").tag(Layout.ID?.some(l.spec))
+                        Text("\(l.title), \(l.arrangement)\(l.sure ? "" : " (uncertain)"): \(l.files) test files open").tag(Layout.ID?.some(l.spec))
                     }
                 }.pickerStyle(.inline)
             } else if raid.volumes.isEmpty {
@@ -199,16 +207,6 @@ struct RaidView: View {
         if raid.count > 1 && !raid.ready { Text("Use every disk exactly once.").foregroundStyle(.orange) }
     }
 
-    private func row(_ title: String, _ text: String, prominent: Bool = false, run: @escaping () -> Void) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.medium)
-                Text(text).font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 20)
-            if prominent { Button("Scan", action: run).buttonStyle(.borderedProminent) } else { Button("Scan", action: run) }
-        }
-    }
     private func scan(quick: Bool) {
         let disks = model.disks
         model.scan({ try await raid.source(disks) }, quick: quick)

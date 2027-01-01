@@ -170,7 +170,7 @@ impl Spec {
         let n = self.order.iter().filter(|d| d.is_none()).count();
         let name = if self.g.level < 0 { "Disks joined end to end".into() } else { format!("RAID {}, {} stripes", self.g.level, size_text(self.g.chunk)) };
         let name = if self.g.level == 1 { "RAID 1 mirror".into() } else { name };
-        if n > 0 { format!("{name}, {n} disk missing") } else { name }
+        if n > 0 { format!("{name}, {n} disk{} missing", if n == 1 { "" } else { "s" }) } else { name }
     }
 }
 

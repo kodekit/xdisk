@@ -198,7 +198,10 @@ impl Ranges {
         }
         n
     }
-    #[cfg(test)]
+    /// (start, length)
+    pub fn list(&self) -> Vec<(u64, u64)> {
+        self.v.iter().map(|r| (r.0, r.1 - r.0)).collect()
+    }
     pub fn total(&self) -> u64 {
         self.v.iter().map(|r| r.1 - r.0).sum()
     }

@@ -21,7 +21,7 @@ File recovery for macOS (universal: Intel + Apple Silicon; main target Tahoe 26.
 - HFS+: strict record match in every catalog node, its slack, the journal, and stray leaves. CNIDs restart after a format, hence the same epoch split.
 - exFAT: entry-set checksum with in-use bits restored. FAT: chains are erased, so assume the next free clusters. NTFS: MFT records keep their run lists.
 - ext: journal copies of inodes and directories; ext2/3 indirect blocks give files back even without the inode. XFS: log items, and the extent list left behind a reset inode. Btrfs: every stale leaf in the metadata chunks, plus log trees.
-- RAID without metadata: votes from blocks that state their own position, parity and mirror tests, then trial files. "Sure" needs 8 or more files that open, at most 2% bad and a clear lead. Never widen that: a wrong layout looks plausible.
+- RAID without metadata: votes from blocks that state their own position, parity and mirror tests, then trial files. "Sure" needs 8 or more files that open, at most 2% bad, a clear lead, and agreement with the file system's own counters or checksums (`fs::complete`): small files open under wrong layouts too. `raid.py chance` tries random arrays. Never widen that: a wrong layout looks plausible.
 - Carving reads free space as if live files were absent, which rejoins files split around them.
 
 ## Facts learned
@@ -36,6 +36,7 @@ File recovery for macOS (universal: Intel + Apple Silicon; main target Tahoe 26.
 
 - Current Linux kernels wipe names of deleted ext4 entries and the inode; the journal is the only source of both.
 - An ext4 inode's checksum includes its number, so the number can be computed back; this is strong evidence for RAID detection.
+- Linux counts the RAID 6 Q polynomial from the disk after Q, also in asymmetric layouts.
 - Btrfs log trees hold synced writes that no file tree has yet. Several inode versions share one generation: take the longest.
 - `mkfs.ext4` on a file discards its data unless `-E nodiscard`; `lvremove` may discard too.
 - LVM and mdadm tests need the CI runner: the development container has no md, dm, cifs or nfs drivers.

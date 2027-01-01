@@ -83,6 +83,21 @@ def hfs(): volume("HFS+J", "HFS+")
 def exfat(): volume("ExFAT", "exFAT")
 def fat(): volume("MS-DOS FAT32", "FAT32")
 
+def array():
+    """Apple's file systems on a RAID 5 with a disk missing and no metadata."""
+    from stripes import stripe
+    img = TMP + "/a.dmg"; rnd = random.Random(1)
+    for fs in ("APFS", "HFS+J", "ExFAT"):
+        sh("hdiutil", "create", "-size", "160m", "-fs", fs, "-volname", "ARRAY", "-layout", "GPTSPUD", img); d, m = attach(img)
+        for i in range(400): corpus.png(f"{m}/{i}.png", rnd.randrange(8, 120), rnd.randrange(8, 120), rnd)
+        shutil.copytree(src, m + "/Trip"); os.sync(); detach(d); sh("hdiutil", "convert", img, "-format", "UDTO", "-o", TMP + "/a"); data = open(TMP + "/a.cdr", "rb").read(); paths = []
+        for i, p in enumerate(stripe(data, 5, "ls", 65536, 4)):
+            if i != 1: paths.append(f"{TMP}/m{i}"); open(paths[-1], "wb").write(p)
+        r = engine("raid", *(a for p in paths for a in ("--source", p)))[-1]["layouts"]; top = r[0] if r else {}
+        check(f"{fs} array without a disk is worked out", top.get("sure") and top["spec"] == "raid5,ls,64K,0/-/1/2", r[:3])
+        os.remove(img); os.remove(TMP + "/a.cdr")
+
+
 def encrypted():
     img = image("APFS", 1200); d, m = attach(img); c = plistlib.loads(sh("diskutil", "info", "-plist", m).encode())["APFSContainerReference"]
     subprocess.run(["diskutil", "apfs", "addVolume", c, "APFS", "Secret", "-passphrase", "pass1234"], check=True); detach(d)
@@ -108,7 +123,7 @@ def compressed_image():
     d, _ = attach(out, "-nomount", "-readonly"); fs_, *_ = scan(d.replace("/dev/disk", "/dev/rdisk"), "--quick"); detach(d)
     check("compressed DMG through its device", any(f["name"] == "photo.jpg" for f in fs_.values()))
 
-ALL = [apfs, hfs, exfat, fat, encrypted, compressed_image, ssh]
+ALL = [apfs, array, hfs, exfat, fat, encrypted, compressed_image, ssh]
 if len(sys.argv) > 1:
     globals()[sys.argv[1]](); finish()
 def one(f):

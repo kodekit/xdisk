@@ -14,6 +14,10 @@ pub struct Geo {
     seen: HashSet<u32>,
 }
 impl Geo {
+    /// Clusters in use.
+    pub fn taken(&self) -> u64 {
+        self.bitmap.iter().map(|b| b.count_ones() as u64).sum()
+    }
     fn off(&self, c: u32) -> u64 {
         self.heap + (c as u64 - 2) * self.cl
     }
