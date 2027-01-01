@@ -80,6 +80,32 @@ def lvraid():
 def thin(): lv("LVM thin volume", ("-L", "400M", "-T", "VG/pool"), ("-V", "300M", "-T", "VG/pool", "-n", "data"))
 def removed(): lv("LVM volume removed", "-L", "300M", "-n", "data", "VG", after=("lvremove", "-y", "--config", "devices{issue_discards=0}", "VG/data"))
 
+def guard():
+    """Recovered files must not land on the disks they come from, however these are stacked."""
+    imgs, devs = loops(2, 200); dev = f"/dev/md/x{os.getpid()}"; s = TMP + "/g.x"; m = TMP + "/mnt"; os.makedirs(m, exist_ok=True)
+    sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=1", "--raid-devices=2", *devs, input="y\n")
+    try:
+        use(dev); engine("scan", "--quick", "--source", devs[0], "--session", s); sh("mount", dev, m)
+        for to in (m, m + "/new folder/deeper"):
+            e = engine("recover", "--session", s, "--source", devs[0], "--dest", to, ok=False)[-1]; check("refuses the array built on the disk", "on the disk you are recovering" in e.get("text", ""), e)
+        sh("umount", m); e = engine("recover", "--session", s, "--source", devs[0], "--dest", TMP + "/else", ok=False)[-1]; check("accepts another disk", e["t"] == "done", e)
+    finally: subprocess.run(["umount", m], capture_output=True); sh("mdadm", "--stop", dev); done(imgs, devs)
+
+def metadata():
+    """Damaged array and volume group records: an answer or an error, never a crash."""
+    imgs, devs = loops(3, 60); dev, name = f"/dev/md/x{os.getpid()}", f"fz{os.getpid()}"
+    sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", *devs, input="y\n"); sh("vgcreate", name, dev); sh("lvcreate", "-y", "-l", "50%FREE", "-n", "a", name); sh("lvcreate", "-y", "-L", "20M", "-T", f"{name}/pool")
+    sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs); good = [open(i, "rb").read() for i in imgs]
+    hot = [p for p in range(0, len(good[0]), 512) if any(good[0][p:p + 512])]; rnd = random.Random(5); n = 0
+    for k in range(60):
+        for g, i in zip(good, imgs):
+            b = bytearray(g)
+            for _ in range(rnd.choice((1, 5, 60))): b[rnd.choice(hot) + rnd.randrange(512)] = rnd.choice((0, 255, 57, rnd.randrange(256)))
+            open(i, "wb").write(b)
+        r = subprocess.run([ENGINE, "scan", "--quick", *sources(imgs), "--session", TMP + "/n"], capture_output=True, text=True, timeout=60)
+        if r.returncode not in (0, 1) or "panicked" in r.stderr: n += 1; print(r.returncode, r.stderr[:300])
+    check("damaged array records: no crash", n == 0)
+
 def shr():
     """The way Synology stacks it: partitions, RAID 5 on them, LVM on top, Btrfs or ext4."""
     for kind in ("ext4", "btrfs"):
@@ -92,4 +118,4 @@ def shr():
         use(f"/dev/{name}/volume_1", kind); want = still_on_disk(H, src, f"/dev/{name}/volume_1"); sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs)
         check(f"{kind} test is meaningful", len(want) >= 25, set(H) - set(want)); compare(f"NAS stack (RAID 5, LVM, {kind}) without a disk", want, [imgs[2], imgs[0]], "--quick")
 
-main([raid0, raid1, raid4, raid5, raid6, raid6ddf, raid10, wiped, stale, linear, striped, lvraid, thin, removed, shr], __file__)
+main([guard, metadata, raid0, raid1, raid4, raid5, raid6, raid6ddf, raid10, wiped, stale, linear, striped, lvraid, thin, removed, shr], __file__)

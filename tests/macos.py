@@ -1,6 +1,6 @@
 """End-to-end tests on macOS using volumes written by Apple's own drivers.
 Sections run in parallel; `macos.py NAME` runs one."""
-import glob, os, plistlib, shutil, subprocess, sys, time
+import glob, os, plistlib, random, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from common import *
 import corpus
@@ -89,13 +89,26 @@ def encrypted():
     _, _, ev = scan(img, "--quick"); notes = [e["text"] for e in ev if e["t"] == "note"]
     check("encrypted APFS volume is explained", any("Secret" in n and "encrypted" in n for n in notes), notes)
 
+def ssh():
+    """Apple's ssh and sudo, against this same Mac."""
+    import socket
+    with socket.socket() as k: k.bind(("127.0.0.1", 0)); port = k.getsockname()[1]
+    d = TMP + "/sshd"; os.makedirs(d); img = TMP + "/v.img"; r = random.Random(3); shutil.copy(src + "/photo.jpg", img); open(img, "ab").write(bytes(-os.path.getsize(img) % 4096) + r.randbytes(9_000_001))
+    for k in ("host", "key"): sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/{k}")
+    open(d + "/conf", "w").write(f"Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nPidFile {d}/pid\nAuthorizedKeysFile {d}/key.pub\nStrictModes no\nUsePAM no\n")
+    p = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", d + "/conf"]); a = subprocess.Popen(["ssh-agent", "-D", "-a", d + "/agent"], stdout=subprocess.DEVNULL); time.sleep(1); os.environ["SSH_AUTH_SOCK"] = d + "/agent"
+    try:
+        sh("ssh-add", "-q", d + "/key"); out = TMP + "/copy"; e = engine("image", "--source", f"ssh://{os.environ['USER']}@127.0.0.1:{port}{img}", "--out", out, ok=False)[-1]
+        check("read over SSH is identical", e["t"] == "done" and md5(out) == md5(img), e)
+    finally: p.terminate(); a.terminate(); subprocess.run(["ssh-keygen", "-R", f"[127.0.0.1]:{port}"], capture_output=True)
+
 def compressed_image():
     img = image("APFS", 60); d, m = attach(img); shutil.copy(src + "/photo.jpg", m); detach(d)
     out = TMP + "/ro.dmg"; sh("hdiutil", "convert", img, "-format", "UDZO", "-o", out)
     d, _ = attach(out, "-nomount", "-readonly"); fs_, *_ = scan(d.replace("/dev/disk", "/dev/rdisk"), "--quick"); detach(d)
     check("compressed DMG through its device", any(f["name"] == "photo.jpg" for f in fs_.values()))
 
-ALL = [apfs, hfs, exfat, fat, encrypted, compressed_image]
+ALL = [apfs, hfs, exfat, fat, encrypted, compressed_image, ssh]
 if len(sys.argv) > 1:
     globals()[sys.argv[1]](); finish()
 def one(f):
