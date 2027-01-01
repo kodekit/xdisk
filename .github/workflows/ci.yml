@@ -15,6 +15,7 @@ jobs:
       - run: sudo python3 tests/linux.py
       - run: python3 tests/content.py
         if: always()
+        timeout-minutes: 4
       - name: Static build for any Linux, checked on a file system of every kind
         run: |
           rustup target add x86_64-unknown-linux-musl; sudo apt-get install -y musl-tools
@@ -35,6 +36,7 @@ jobs:
           sudo apt-get install -y ffmpeg p7zip-full mtools ntfs-3g dosfstools mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs qemu-utils ewf-tools openssh-server samba cifs-utils nfs-kernel-server
           sudo apt-get install -y linux-modules-extra-$(uname -r) || true
           for m in raid456 raid10 raid1 raid0 linear dm_mod dm_thin_pool dm_raid btrfs xfs cifs nfs nfsd; do sudo modprobe $m || echo "no $m"; done
+      - run: sudo aa-teardown || true  # the test's Samba server uses folders of its own
       - id: build
         run: cargo build --release --locked --manifest-path engine/Cargo.toml
       - run: sudo -E python3 tests/volumes.py
@@ -61,6 +63,7 @@ jobs:
       - run: mkdir kept; python3 tests/corpus.py kept/corpus; python3 tests/macos.py
       - run: python3 tests/content.py
         if: always()
+        timeout-minutes: 4
       - if: failure()
         uses: actions/upload-artifact@v4
         with: {name: "failed-images-${{ matrix.os }}", path: kept}

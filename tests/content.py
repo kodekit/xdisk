@@ -1,5 +1,5 @@
 """Files found by content alone: one of every type on an unformatted disk, no names."""
-import bz2, glob, gzip, io, lzma, struct, tarfile
+import bz2, gzip, io, lzma, struct, tarfile
 from common import *
 import corpus, random
 src = TMP + "/corpus"; corpus.build(src); rnd = random.Random(12); q = ("ffmpeg", "-y", "-loglevel", "quiet")
@@ -9,10 +9,12 @@ body = open(p("letter.docx"), "rb").read() * 3; words = lambda n: " ".join(rnd.c
 put("a.gz", gzip.compress(body)); put("two.gz", gzip.compress(body[:5000]) + gzip.compress(body[5000:])); put("b.bz2", bz2.compress(body)); put("c.xz", lzma.compress(body))
 with tarfile.open(p("d.tar"), "w") as t: [t.add(p(n), n) for n in ("report.pdf", "tiny note.txt", "sound.wav")]
 with tarfile.open(p("e.tgz"), "w:gz") as t: t.add(p("report.pdf"), "r.pdf")
-for pat, n in (("/usr/share/fonts/**/DejaVuSans.ttf", "f.ttf"), ("/usr/share/fonts/**/*.otf", "g.otf"), ("/System/Library/Fonts/*.ttc", "g.ttc"), ("/System/Library/Fonts/Supplemental/Arial.ttf", "h.ttf"),
-               ("/root/.local/**/w64.exe", "i.exe"), ("/usr/lib/**/w64.exe", "i.exe"), ("/bin/ls", "j.elf"), ("/usr/lib/x86_64-linux-gnu/libz.so.1", "k.so"), ("/var/cache/apt/archives/*.deb", "l.deb")):
+# `find` and not a recursive glob, which follows links and may never end.
+for at, pat, n in (("/usr/share/fonts", "DejaVuSans.ttf", "f.ttf"), ("/usr/share/fonts", "*.otf", "g.otf"), ("/System/Library/Fonts", "*.ttc", "g.ttc"), ("/System/Library/Fonts/Supplemental", "Arial.ttf", "h.ttf"),
+                   ("/root/.local", "w64.exe", "i.exe"), ("/usr/lib/python3", "w64.exe", "i.exe"), ("/usr/lib/x86_64-linux-gnu", "libz.so.1", "k.so"), ("/var/cache/apt/archives", "*.deb", "l.deb")):
     if not os.path.exists(p(n)):
-        for f in glob.glob(pat, recursive=True)[:1]: shutil.copy(f, p(n))
+        for f in subprocess.run(["find", at, "-name", pat], capture_output=True, text=True).stdout.splitlines()[:1]: shutil.copy(f, p(n))
+shutil.copy("/bin/ls", p("j.elf"))
 if shutil.which("ffmpeg"):
     v = ("-f", "lavfi", "-i", "testsrc2=d=3:s=320x240", "-f", "lavfi", "-i", "anoisesrc=d=3")
     for n in ("m.wmv", "n.flv", "o.ts"): corpus.tool(*q, *v, p(n))

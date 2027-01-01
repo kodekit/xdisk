@@ -15,10 +15,18 @@ def use(dev, kind="ext4"):
     with mounted(dev) as m: crowd(m); fill(m)
     with mounted(dev) as m: drop(m)
 
+def create(dev, *opt, input="y\n"):
+    for i in range(4):
+        r = subprocess.run(["mdadm", "--create", dev, *opt], input=input, capture_output=True, text=True)
+        if r.returncode == 0: return
+        # Now and then the kernel is not ready for the next device yet.
+        print("  mdadm:", r.stderr.strip()); subprocess.run(["mdadm", "--stop", dev], capture_output=True); subprocess.run(["udevadm", "settle"]); time.sleep(2)
+    r.check_returncode()
+
 def md(title, level, n, *opt, lose=(), mb=120, sizes=None, wipe=False, expect=None):
     imgs, devs = loops(n, mb, sizes); dev = f"/dev/md/x{os.getpid()}"
     try:
-        sh("mdadm", "--create", dev, "--run", "--assume-clean" if level not in ("linear", "0") else "--force", f"--level={level}", f"--raid-devices={n}", *opt, *devs, input="y\n")
+        create(dev, "--run", "--assume-clean" if level not in ("linear", "0") else "--force", f"--level={level}", f"--raid-devices={n}", *opt, *devs, input="y\n")
         use(dev); sh("mdadm", "--stop", dev)
     finally:
         subprocess.run(["mdadm", "--stop", dev], capture_output=True); time.sleep(.5)
@@ -50,7 +58,7 @@ def wiped():
 def stale():
     """One disk drops out, the array goes on, then another dies."""
     imgs, devs = loops(4, 120); dev = f"/dev/md/x{os.getpid()}"
-    sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=5", "--raid-devices=4", *devs)
+    create(dev, "--run", "--assume-clean", "--level=5", "--raid-devices=4", *devs)
     sh("mkfs.ext4", "-q", dev); sh("mdadm", dev, "--fail", devs[1], "--remove", devs[1])
     use(dev); sh("mdadm", "--stop", dev); done(imgs, devs)
     compare("RAID 5 with an out-of-date disk present", H, imgs, "--quick")
@@ -83,7 +91,7 @@ def removed(): lv("LVM volume removed", "-L", "300M", "-n", "data", "VG", after=
 def guard():
     """Recovered files must not land on the disks they come from, however these are stacked."""
     imgs, devs = loops(2, 200); dev = f"/dev/md/x{os.getpid()}"; s = TMP + "/g.x"; m = TMP + "/mnt"; os.makedirs(m, exist_ok=True)
-    sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=1", "--raid-devices=2", *devs, input="y\n")
+    create(dev, "--run", "--assume-clean", "--level=1", "--raid-devices=2", *devs, input="y\n")
     try:
         use(dev); engine("scan", "--quick", "--source", devs[0], "--session", s); sh("mount", dev, m)
         for to in (m, m + "/new folder/deeper"):
@@ -94,7 +102,7 @@ def guard():
 def metadata():
     """Damaged array and volume group records: an answer or an error, never a crash."""
     imgs, devs = loops(3, 60); dev, name = f"/dev/md/x{os.getpid()}", f"fz{os.getpid()}"
-    sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", *devs, input="y\n"); sh("vgcreate", name, dev); sh("lvcreate", "-y", "-l", "50%FREE", "-n", "a", name); sh("lvcreate", "-y", "-L", "20M", "-T", f"{name}/pool")
+    create(dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", *devs, input="y\n"); sh("vgcreate", name, dev); sh("lvcreate", "-y", "-l", "50%FREE", "-n", "a", name); sh("lvcreate", "-y", "-L", "20M", "-T", f"{name}/pool")
     sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs); good = [open(i, "rb").read() for i in imgs]
     hot = [p for p in range(0, len(good[0]), 512) if any(good[0][p:p + 512])]; rnd = random.Random(5); n = 0
     for k in range(60):
@@ -113,7 +121,7 @@ def shr():
         for i in imgs: sh("sfdisk", "-q", i, input="label: gpt\n,8M\n,8M\n,\n")
         devs = [sh("losetup", "-P", "-f", "--show", i).strip() for i in imgs]; time.sleep(1)
         dev, name = f"/dev/md/x{os.getpid()}", f"shr{os.getpid()}"
-        sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", "--chunk=64", *(d + "p3" for d in devs))
+        create(dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", "--chunk=64", *(d + "p3" for d in devs))
         sh("vgcreate", name, dev); sh("lvcreate", "-y", "-l", "100%FREE", "-n", "volume_1", name)
         use(f"/dev/{name}/volume_1", kind); want = still_on_disk(H, src, f"/dev/{name}/volume_1"); sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs)
         check(f"{kind} test is meaningful", len(want) >= 25, set(H) - set(want)); compare(f"NAS stack (RAID 5, LVM, {kind}) without a disk", want, [imgs[2], imgs[0]], "--quick")
