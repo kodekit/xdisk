@@ -23,7 +23,7 @@ SW=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.fr
 APP=dist/xdisk.app/Contents/MacOS/xdisk
 "$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 640}"; shot 1-welcome
 ui 'set frontmost to true'
-ui 'select row 3 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1'; sleep 2; shot 2-disk
+click 80 85; sleep 2; shot 2-disk; click 80 158; sleep 2; shot 2b-sidebar
 kill $P; sleep 1
 # On the Intel runner image Apple's file panel service does not answer, for any program, so the folder is given up front.
 mkdir "$T/back"; ARM=0; TO=(-RecoverTo "$T/back"); [ "$(uname -m)" = arm64 ] && { ARM=1; TO=(); }
