@@ -24,7 +24,7 @@ struct Map {
 }
 
 pub fn run(source: &str, out: &str) -> io::Result<()> {
-    // The disk as it is, without assembling or unpacking anything.
+    // One disk as it is, without assembling anything.
     let src = Source::new(crate::storage::device(source)?);
     let mp = format!("{out}.map");
     let print = fingerprint(&src);

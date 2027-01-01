@@ -465,6 +465,10 @@ impl<'a> Scan<'a> {
             }
             bases = vec![apfs::base_of(self.src, abs, &b)];
             (5, Some(b))
+        } else if s.starts_with(b"FILE") && le32(s, 44) == 0 && !self.vols.iter().any(|v| v.kind == "NTFS" && abs >= v.base && abs < v.base + v.size) {
+            let Some((b, boot)) = guard(|| ntfs::boot_from(self.src, abs)) else { return };
+            bases = vec![Some(b)];
+            (9, Some(boot))
         } else if has(s, 64, b"_BHRfS_M") {
             bases = vec![abs.checked_sub(le64(s, 48))];
             (7, None)

@@ -11,6 +11,7 @@ mod snapshot;
 mod source;
 mod storage;
 mod util;
+mod vdisk;
 
 use recover::err;
 use scan::{emit, Header, STOP};

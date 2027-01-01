@@ -19,9 +19,19 @@ struct Node {
     made: bool,
 }
 
-/// One device or image file, by path or `fd:N`.
+/// One device or image, by path or `fd:N`. Images are unpacked on the fly.
 pub fn device(spec: &str) -> io::Result<Disk> {
-    Ok(Arc::new(FileDev::open(spec)?))
+    let path = std::path::Path::new(spec);
+    if path.is_dir() {
+        if let Some(d) = crate::vdisk::bundle(path) {
+            return Ok(d);
+        }
+    }
+    let d = FileDev::open(spec)?;
+    if d.is_raw() {
+        return Ok(Arc::new(d));
+    }
+    crate::vdisk::open(Arc::new(d), (!spec.starts_with("fd:")).then_some(path))
 }
 
 /// Everything named on the command line, assembled.

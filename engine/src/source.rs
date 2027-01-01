@@ -84,6 +84,9 @@ impl FileDev {
         }
         Ok(FileDev { file, size, sector, raw })
     }
+    pub fn is_raw(&self) -> bool {
+        self.raw
+    }
     fn read_sectors(&self, off: u64, buf: &mut [u8]) -> u64 {
         if self.file.read_exact_at(buf, off).is_ok() {
             return 0;

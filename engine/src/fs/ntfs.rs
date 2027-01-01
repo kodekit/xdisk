@@ -231,6 +231,63 @@ pub fn open(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
     })
 }
 
+/// The record of the MFT itself, met at `abs`: work out the boot sector from it.
+pub fn boot_from(src: &Source, abs: u64) -> Option<(u64, Vec<u8>)> {
+    let rec = le32(&src.get(abs, 512), 28) as usize;
+    if !matches!(rec, 1024 | 2048 | 4096) {
+        return None;
+    }
+    // Name, first cluster, clusters mapped, bytes allocated, bytes used
+    let data = |at: u64| -> Option<(String, u64, u64, u64, u64)> {
+        let mut r = src.get(at, rec);
+        if !fixup(&mut r) {
+            return None;
+        }
+        let name = parse(&r, (0, 1, 1 << 50)).name;
+        let mut o = le16(&r, 20) as usize;
+        while o + 64 <= r.len() {
+            let (t, n) = (le32(&r, o), le32(&r, o + 4) as usize);
+            if t == 0x80 && r[o + 8] == 1 && r[o + 9] == 0 {
+                let run = runlist(slice(&r, o + le16(&r, o + 32) as usize, n.saturating_sub(le16(&r, o + 32) as usize)), (0, 1, 1 << 50));
+                return Some((name, run.first()?.0, run.iter().map(|e| e.1).sum(), le64(&r, o + 40), le64(&r, o + 48)));
+            }
+            if n < 16 || t == 0xFFFF_FFFF {
+                break;
+            }
+            o += n;
+        }
+        None
+    };
+    let (name, lcn, count, bytes, _) = data(abs)?;
+    let (mname, mirror, ..) = data(abs + rec as u64)?;
+    let (bname, .., used) = data(abs + 6 * rec as u64)?;
+    if name != "$MFT" || mname != "$MFTMirr" || bname != "$Bitmap" || count == 0 {
+        return None;
+    }
+    let cl = bytes / count;
+    if !cl.is_power_of_two() || !(512..=2 << 20).contains(&cl) || cl * count != bytes {
+        return None;
+    }
+    let base = abs.checked_sub(lcn.checked_mul(cl)?)?;
+    // The copy of these records elsewhere would give a wrong start; the right one
+    // finds the mirror where it should be.
+    if data(base.checked_add(mirror.checked_mul(cl)?)?)?.0 != "$MFT" {
+        return None;
+    }
+    let sectors = (used.checked_mul(8)?.checked_mul(cl)?).min(src.len() - base) / 512;
+    let mut b = vec![0; 512];
+    b[3..11].copy_from_slice(b"NTFS    ");
+    b[11..13].copy_from_slice(&512u16.to_le_bytes());
+    let spc = cl / 512;
+    b[13] = if spc <= 128 { spc as u8 } else { (256 - spc.trailing_zeros()) as u8 };
+    b[40..48].copy_from_slice(&sectors.to_le_bytes());
+    b[48..56].copy_from_slice(&lcn.to_le_bytes());
+    b[56..64].copy_from_slice(&mirror.to_le_bytes());
+    b[64] = -(rec.trailing_zeros() as i8) as u8;
+    b[510..].copy_from_slice(b"\x55\xAA");
+    Some((base, b))
+}
+
 fn volume_label(src: &Source, mft: &[Extent], rec: usize) -> Option<String> {
     let e = mft.first().filter(|e| e.0 != HOLE && e.1 >= 4 * rec as u64)?;
     let mut r = src.get(e.0 + 3 * rec as u64, rec);

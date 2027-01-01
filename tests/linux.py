@@ -99,6 +99,9 @@ def ntfs():
     compare("NTFS lost partition", H, lost, states=("deleted", "lost"))
     b = bytearray(open(lost, "rb").read()); b[1 << 20:(1 << 20) + 512] = bytes(512); open(lost, "wb").write(b)
     compare("NTFS lost partition, main boot sector wiped", H, lost)
+    end = (1 << 20) + int.from_bytes(open(img, "rb").read(48)[40:48], "little") * 512
+    b[end:end + 512] = bytes(len(b[end:end + 512])); open(lost, "wb").write(b)
+    compare("NTFS lost partition, both boot sectors wiped", H, lost)
 
     # --- imaging: identical copy, refuses to overwrite
     out = TMP + "/copy.img"; ev = engine("image", "--source", img, "--out", out)
