@@ -21,11 +21,11 @@ def carving():
         for n in sorted(H):
             f.seek(pos); d = open(os.path.join(src, n), "rb").read()
             f.write(d + rnd.randbytes(700)); pos += (len(d) + 4096 + 700) // 512 * 512
-    plain = {n: h for n, h in H.items() if not n.endswith((".txt", ".bin", ".flac", ".mts"))}
+    plain = {n: h for n, h in H.items() if not n.endswith((".txt", ".bin", ".mts"))}
     fs_, ev, _ = compare("carving", plain, img, states=("carved",), named=False)
-    for e in ("flac", "mts"):
+    for e in ("mts",):
         check(f"carving finds .{e}", any(f["ext"] == e and f["chance"] == "high" for f in fs_.values()))
-    exts = {os.path.splitext(n)[1][1:] for n in plain} | {"flac", "mts"}
+    exts = {os.path.splitext(n)[1][1:] for n in plain} | {"mts"}
     junk = [f for f in fs_.values() if f["chance"] == "high" and f["ext"] not in exts | {"tif", "aiff"}]
     check("carving has no false positives marked high", not junk, junk)
 

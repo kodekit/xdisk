@@ -67,6 +67,7 @@ pub fn run(snap: &str, live: &str, sub: &str, session: &str) -> io::Result<()> {
         source: format!("snapshot:{}", snap.display()),
         size: 0,
         print: String::new(),
+        raid: String::new(),
         created: now(),
         complete: !stopped(),
         deep: false,

@@ -50,7 +50,7 @@ impl Session {
 
 pub struct Opts<'a> {
     pub session: &'a str,
-    pub source: &'a str,
+    pub sources: &'a [String],
     pub dest: &'a str,
     pub ids: Option<HashSet<u64>>,
     /// Write straight into `dest`, without folders or a report (previews).
@@ -59,11 +59,11 @@ pub struct Opts<'a> {
 
 pub fn run(o: &Opts) -> io::Result<()> {
     let s = load(o.session)?;
-    let snap = s.head.source.strip_prefix("snapshot:").map(|m| PathBuf::from(if o.source.is_empty() { m } else { o.source }));
+    let snap = s.head.source.strip_prefix("snapshot:").map(|m| PathBuf::from(o.sources.first().map_or(m, |s| s)));
     let src = match &snap {
         Some(_) => None,
         None => {
-            let d = Source::open(o.source)?;
+            let d = crate::storage::open(o.sources, &s.head.raid)?;
             if d.len() != s.head.size {
                 return Err(err("This is not the disk that was scanned (different size)."));
             }
@@ -204,7 +204,7 @@ fn one(src: Option<&Source>, snap: Option<&Path>, f: &FileRec, root: &Path, flat
                     if f.size == 0 {
                         return Ok((0, Check::Unknown));
                     }
-                    file = Source::open(&p.to_string_lossy())?;
+                    file = Source::plain(&p.to_string_lossy())?;
                     &file
                 } else {
                     return Err(err("no longer a regular file"));
@@ -282,9 +282,9 @@ pub fn free_space(p: &Path) -> io::Result<u64> {
     }
 }
 
-/// Refuse to write onto the disk being recovered. `device` is like `disk4`.
+/// Refuse to write onto a disk being recovered. `devices` are like `disk4`, or paths.
 #[cfg(target_os = "macos")]
-pub fn guard_dest(device: &str, dest: &str) -> io::Result<()> {
+pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
     let whole = |d: &str| {
         let d = d.trim_start_matches("/dev/").trim_start_matches('r');
         let n: String = d.strip_prefix("disk").unwrap_or("").chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -320,15 +320,45 @@ pub fn guard_dest(device: &str, dest: &str) -> io::Result<()> {
     };
     let mut a = disks(&mount)?;
     a.insert(whole(&mount));
-    let mut b = disks(device)?;
-    b.insert(whole(device));
+    let mut b = HashSet::new();
+    for d in devices.iter().filter(|d| d.starts_with("/dev/") || d.starts_with("disk")) {
+        b.extend(disks(d)?);
+        b.insert(whole(d));
+    }
     if a.intersection(&b).next().is_some() {
-        return Err(err("The destination is on the disk you are recovering from. Writing there can destroy the files you want back. Choose another disk."));
+        return Err(err(SAME_DISK));
     }
     Ok(())
 }
 #[cfg(not(target_os = "macos"))]
-pub fn guard_dest(_: &str, _: &str) -> io::Result<()> {
-    eprintln!("warning: make sure the destination is not on the source disk");
+pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    /// Physical disks below a block device, through partitions, RAID, LVM and encryption.
+    fn disks(dev: u64, out: &mut HashSet<PathBuf>, depth: usize) {
+        let Ok(p) = fs::canonicalize(format!("/sys/dev/block/{}:{}", libc::major(dev), libc::minor(dev))) else { return };
+        below(&p, out, depth);
+    }
+    fn below(p: &Path, out: &mut HashSet<PathBuf>, depth: usize) {
+        let slaves: Vec<_> = fs::read_dir(p.join("slaves")).into_iter().flatten().flatten().filter_map(|e| fs::canonicalize(e.path()).ok()).collect();
+        if slaves.is_empty() || depth > 8 {
+            let whole = if p.join("partition").exists() { p.parent().unwrap_or(p) } else { p };
+            out.insert(whole.to_path_buf());
+        }
+        slaves.iter().for_each(|s| below(s, out, depth + 1));
+    }
+    let mut a = HashSet::new();
+    let at = Path::new(dest).ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
+    disks(fs::metadata(at)?.dev(), &mut a, 0);
+    let mut b = HashSet::new();
+    for d in devices {
+        let Ok(m) = fs::metadata(d) else { continue };
+        if m.file_type().is_block_device() {
+            disks(m.rdev(), &mut b, 0);
+        }
+    }
+    if a.intersection(&b).next().is_some() {
+        return Err(err(SAME_DISK));
+    }
     Ok(())
 }
+const SAME_DISK: &str = "The destination is on the disk you are recovering from. Writing there can destroy the files you want back. Choose another disk.";

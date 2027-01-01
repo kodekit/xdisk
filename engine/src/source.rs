@@ -1,12 +1,14 @@
-//! Read-only access to a raw device, inherited descriptor or image file.
-//! There is deliberately no write path in this module.
+//! Read-only access to devices, inherited descriptors and image files, and the
+//! building blocks that join them. There is deliberately no write path in this module.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Random-access byte reader; unreadable or out-of-range bytes come back as 0.
 pub trait Rd {
@@ -21,17 +23,40 @@ pub trait Rd {
     }
 }
 
-pub struct Source {
-    file: File,
-    size: u64,
-    pub sector: usize,
-    raw: bool,
-    pub bad: AtomicU64,
+/// Something that holds disk contents: a device, an image, an assembled array...
+pub trait Dev: Rd + Send + Sync {
+    fn sector(&self) -> usize {
+        512
+    }
+    /// Fails on the first I/O error instead of isolating it. Used by the imager.
+    fn strict(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        match self.read(off, buf) {
+            0 => Ok(()),
+            _ => Err(io::Error::from_raw_os_error(libc::EIO)),
+        }
+    }
+}
+pub type Disk = Arc<dyn Dev>;
+
+/// Splits a request into the part inside `len` and zero-fills the rest. Returns
+/// (bytes available, bytes missing).
+pub fn clip(len: u64, off: u64, buf: &mut [u8]) -> (usize, u64) {
+    let avail = len.saturating_sub(off).min(buf.len() as u64) as usize;
+    buf[avail..].fill(0);
+    (avail, (buf.len() - avail) as u64)
 }
 
-impl Source {
+/// A device node, inherited descriptor or plain image file.
+pub struct FileDev {
+    file: File,
+    size: u64,
+    sector: usize,
+    raw: bool,
+}
+
+impl FileDev {
     /// `spec` is a path, or `fd:N` for an inherited descriptor.
-    pub fn open(spec: &str) -> io::Result<Source> {
+    pub fn open(spec: &str) -> io::Result<FileDev> {
         let file = match spec.strip_prefix("fd:") {
             Some(n) => {
                 let n: i32 = n.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad fd"))?;
@@ -41,8 +66,14 @@ impl Source {
                 }
                 unsafe { File::from_raw_fd(dup) }
             }
-            None => File::open(spec)?,
+            None => File::open(spec).map_err(|e| match e.raw_os_error() {
+                Some(libc::EACCES | libc::EPERM | libc::EBUSY) => e,
+                _ => io::Error::new(e.kind(), format!("{spec}: {e}")),
+            })?,
         };
+        FileDev::new(file)
+    }
+    pub fn new(file: File) -> io::Result<FileDev> {
         let md = file.metadata()?;
         if md.is_dir() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "source is a folder; choose a disk or an image file"));
@@ -51,14 +82,8 @@ impl Source {
         if size == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "source is empty"));
         }
-        Ok(Source { file, size, sector, raw, bad: AtomicU64::new(0) })
+        Ok(FileDev { file, size, sector, raw })
     }
-
-    /// Strict read used by the imager: fails on any I/O error. Caller aligns.
-    pub fn read_strict(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
-        self.file.read_exact_at(buf, off)
-    }
-
     fn read_sectors(&self, off: u64, buf: &mut [u8]) -> u64 {
         if self.file.read_exact_at(buf, off).is_ok() {
             return 0;
@@ -77,32 +102,200 @@ impl Source {
         bad
     }
 }
+impl Dev for FileDev {
+    fn sector(&self) -> usize {
+        self.sector
+    }
+    fn strict(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.file.read_exact_at(buf, off)
+    }
+}
+impl Rd for FileDev {
+    fn len(&self) -> u64 {
+        self.size
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> u64 {
+        let (avail, missing) = clip(self.size, off, buf);
+        if avail == 0 {
+            return missing;
+        }
+        let s = self.sector as u64;
+        let end = off + avail as u64;
+        let aligned = off % s == 0 && end % s == 0;
+        let bad = if !self.raw || aligned {
+            self.read_sectors(off, &mut buf[..avail])
+        } else {
+            let a = off - off % s;
+            let b = end.div_ceil(s) * s;
+            let mut t = vec![0; (b - a) as usize];
+            let bad = self.read_sectors(a, &mut t);
+            buf[..avail].copy_from_slice(&t[(off - a) as usize..(end - a) as usize]);
+            bad.min(avail as u64)
+        };
+        bad + missing
+    }
+}
+
+/// Pieces of other devices laid end to end; `None` is a stretch whose disk is missing.
+#[derive(Default)]
+pub struct Map {
+    v: Vec<(u64, u64, Option<Disk>, u64)>,
+    len: u64,
+}
+impl Map {
+    pub fn push(&mut self, dev: Option<Disk>, off: u64, len: u64) {
+        if len > 0 {
+            self.v.push((self.len, len, dev, off));
+            self.len += len;
+        }
+    }
+    pub fn slice(dev: &Disk, off: u64, len: u64) -> Disk {
+        let mut m = Map::default();
+        m.push(Some(dev.clone()), off, len.min(dev.len().saturating_sub(off)));
+        Arc::new(m)
+    }
+}
+impl Dev for Map {
+    fn sector(&self) -> usize {
+        self.v.iter().filter_map(|p| p.2.as_ref()).map(|d| d.sector()).max().unwrap_or(512)
+    }
+}
+impl Rd for Map {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> u64 {
+        let (avail, mut bad) = clip(self.len, off, buf);
+        let mut i = self.v.partition_point(|p| p.0 + p.1 <= off);
+        let mut done = 0;
+        while done < avail {
+            let (at, len, dev, o) = &self.v[i];
+            let skip = off + done as u64 - at;
+            let n = ((len - skip) as usize).min(avail - done);
+            let b = &mut buf[done..done + n];
+            match dev {
+                Some(d) => bad += d.read(o + skip, b),
+                None => {
+                    b.fill(0);
+                    bad += n as u64;
+                }
+            }
+            done += n;
+            i += 1;
+        }
+        bad
+    }
+}
+
+/// Block cache for sources where small reads are slow (network, compressed images).
+pub struct Cached {
+    dev: Disk,
+    blocks: Mutex<(u64, Blocks)>,
+}
+type Blocks = HashMap<u64, (u64, u64, Arc<Vec<u8>>)>;
+const BLOCK: u64 = 256 << 10;
+const KEEP: usize = 512;
+impl Cached {
+    pub fn new(dev: Disk) -> Disk {
+        Arc::new(Cached { dev, blocks: Mutex::new((0, HashMap::new())) })
+    }
+}
+impl Dev for Cached {
+    fn sector(&self) -> usize {
+        self.dev.sector()
+    }
+    fn strict(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.dev.strict(off, buf)
+    }
+}
+impl Rd for Cached {
+    fn len(&self) -> u64 {
+        self.dev.len()
+    }
+    fn read(&self, off: u64, buf: &mut [u8]) -> u64 {
+        if buf.len() as u64 > BLOCK {
+            return self.dev.read(off, buf);
+        }
+        let (avail, mut bad) = clip(self.len(), off, buf);
+        let mut done = 0;
+        while done < avail {
+            let pos = off + done as u64;
+            let (k, o) = (pos / BLOCK, (pos % BLOCK) as usize);
+            let hit = {
+                let mut g = self.blocks.lock().unwrap();
+                g.0 += 1;
+                let t = g.0;
+                g.1.get_mut(&k).map(|e| {
+                    e.0 = t;
+                    (e.1, e.2.clone())
+                })
+            };
+            let (b, data) = hit.unwrap_or_else(|| {
+                let mut v = vec![0; BLOCK.min(self.len() - k * BLOCK) as usize];
+                let b = self.dev.read(k * BLOCK, &mut v);
+                let v = Arc::new(v);
+                let mut g = self.blocks.lock().unwrap();
+                if g.1.len() >= KEEP {
+                    let mut ages: Vec<u64> = g.1.values().map(|e| e.0).collect();
+                    ages.sort_unstable();
+                    let cut = ages[KEEP / 4];
+                    g.1.retain(|_, e| e.0 > cut);
+                }
+                let t = g.0;
+                g.1.insert(k, (t, b, v.clone()));
+                (b, v)
+            });
+            let n = (data.len() - o).min(avail - done);
+            buf[done..done + n].copy_from_slice(&data[o..o + n]);
+            bad += b.min(n as u64);
+            done += n;
+        }
+        bad
+    }
+}
+
+/// What is scanned: one address space, whatever it is made of.
+pub struct Source {
+    dev: Disk,
+    size: u64,
+    pub sector: usize,
+    pub bad: AtomicU64,
+    /// Where file systems are expected, and how the space came about.
+    pub pieces: Vec<Piece>,
+    pub notes: Vec<String>,
+}
+#[derive(Clone)]
+pub struct Piece {
+    pub at: u64,
+    pub len: u64,
+    /// Empty for a plain disk.
+    pub title: String,
+}
+
+impl Source {
+    pub fn new(dev: Disk) -> Source {
+        let size = dev.len();
+        Source { size, sector: dev.sector(), dev, bad: AtomicU64::new(0), pieces: vec![Piece { at: 0, len: size, title: String::new() }], notes: vec![] }
+    }
+    /// A single file, without looking inside it.
+    pub fn plain(path: &str) -> io::Result<Source> {
+        Ok(Source::new(Arc::new(FileDev::open(path)?)))
+    }
+    pub fn read_strict(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.dev.strict(off, buf)
+    }
+}
 
 impl Rd for Source {
     fn len(&self) -> u64 {
         self.size
     }
     fn read(&self, off: u64, buf: &mut [u8]) -> u64 {
-        let want = buf.len() as u64;
-        let avail = self.size.saturating_sub(off).min(want);
-        buf[avail as usize..].fill(0);
-        let missing = want - avail;
+        let (avail, missing) = clip(self.size, off, buf);
         if avail == 0 {
             return missing;
         }
-        let s = self.sector as u64;
-        let end = off + avail;
-        let aligned = off % s == 0 && end % s == 0;
-        let bad = if !self.raw || aligned {
-            self.read_sectors(off, &mut buf[..avail as usize])
-        } else {
-            let a = off - off % s;
-            let b = end.div_ceil(s) * s;
-            let mut t = vec![0; (b - a) as usize];
-            let bad = self.read_sectors(a, &mut t);
-            buf[..avail as usize].copy_from_slice(&t[(off - a) as usize..(end - a) as usize]);
-            bad.min(avail)
-        };
+        let bad = self.dev.read(off, &mut buf[..avail]);
         if bad > 0 {
             self.bad.fetch_add(bad, Ordering::Relaxed);
         }

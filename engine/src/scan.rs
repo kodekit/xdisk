@@ -1,9 +1,10 @@
 //! Scan orchestration: partitions -> filesystem metadata -> deep pass.
 
 use crate::carve;
-use crate::fs::{self, apfs, exfat, fat, hfs, ntfs, Deep, Volume};
+use crate::fs::{self, apfs, exfat, ext, fat, hfs, ntfs, Deep, Volume};
 use crate::model::*;
-use crate::source::{Rd, Source, Win};
+use crate::source::{clip, Rd, Source, Win};
+use crate::storage::{partitions, Part};
 use crate::util::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -37,6 +38,9 @@ pub struct Header {
     pub source: String,
     pub size: u64,
     pub print: String,
+    /// Geometry of an array without metadata, as found or given for the scan.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub raid: String,
     pub created: i64,
     pub complete: bool,
     pub deep: bool,
@@ -64,64 +68,20 @@ pub fn fingerprint(s: &Source) -> String {
     format!("{:08x}", crc32(&b))
 }
 
-pub struct Part {
-    pub start: u64,
-    pub len: u64,
+/// One piece of the source, seen as a disk of its own.
+struct View<'a> {
+    src: &'a Source,
+    at: u64,
+    len: u64,
 }
-
-pub fn partitions(src: &Source) -> Vec<Part> {
-    let size = src.len();
-    let mut v: Vec<Part> = Vec::new();
-    for ss in [512u64, 4096] {
-        for at in [ss, (size / ss).saturating_sub(1) * ss] {
-            let h = src.get(at, 512);
-            let (n, es) = (le32(&h, 80) as usize, le32(&h, 84) as usize);
-            if !h.starts_with(b"EFI PART") || !(1..=1024).contains(&n) || !(128..=4096).contains(&es) {
-                continue;
-            }
-            let t = src.get(le64(&h, 72).saturating_mul(ss), n * es);
-            for e in t.chunks_exact(es).filter(|e| !is_zero(&e[..16])) {
-                let (a, b) = (le64(e, 32), le64(e, 40));
-                if a > 0 && b >= a && b < size / ss {
-                    v.push(Part { start: a * ss, len: (b - a + 1) * ss });
-                }
-            }
-            if !v.is_empty() {
-                return v;
-            }
-        }
+impl Rd for View<'_> {
+    fn len(&self) -> u64 {
+        self.len
     }
-    let m = src.get(0, 512);
-    if !has(&m, 510, b"\x55\xAA") || has(&m, 3, b"NTFS") || has(&m, 3, b"EXFAT") {
-        return v;
+    fn read(&self, off: u64, buf: &mut [u8]) -> u64 {
+        let (n, bad) = clip(self.len, off, buf);
+        if n == 0 { bad } else { bad + self.src.read(self.at + off, &mut buf[..n]) }
     }
-    let entry = |b: &[u8], i: usize| (u8at(b, 446 + i * 16 + 4), le32(b, 446 + i * 16 + 8) as u64 * 512, le32(b, 446 + i * 16 + 12) as u64 * 512);
-    for i in 0..4 {
-        let (t, s, n) = entry(&m, i);
-        if t == 0 || n == 0 || s == 0 || s >= size {
-            continue;
-        }
-        if matches!(t, 5 | 0xF | 0x85) {
-            let mut at = s;
-            for _ in 0..64 {
-                let b = src.get(at, 512);
-                let ((t1, s1, n1), (t2, s2, _)) = (entry(&b, 0), entry(&b, 1));
-                if !has(&b, 510, b"\x55\xAA") {
-                    break;
-                }
-                if t1 != 0 && at + s1 < size {
-                    v.push(Part { start: at + s1, len: n1 });
-                }
-                if t2 == 0 || s2 == 0 {
-                    break;
-                }
-                at = s + s2;
-            }
-        } else {
-            v.push(Part { start: s, len: n });
-        }
-    }
-    v
 }
 
 pub struct Scan<'a> {
@@ -231,8 +191,16 @@ impl<'a> Scan<'a> {
     /// Partition table and filesystem metadata.
     pub fn quick(&mut self) {
         self.say(json!({"t":"phase","name":"Reading file systems"}));
-        let mut parts = partitions(self.src);
-        parts.push(Part { start: 0, len: self.src.len() });
+        for n in &self.src.notes {
+            self.note(n.clone());
+        }
+        let src = self.src;
+        let mut parts = vec![];
+        for p in &src.pieces {
+            let view = View { src, at: p.at, len: p.len };
+            parts.extend(partitions(&view).into_iter().map(|q| Part { start: p.at + q.start, len: q.len }));
+            parts.push(Part { start: p.at, len: p.len });
+        }
         for p in parts {
             if stopped() {
                 break;
@@ -267,7 +235,7 @@ impl<'a> Scan<'a> {
         let src = self.src;
         let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>, u64)>(3);
         let t0 = Instant::now();
-        let mut st = DeepState { until: 0, skip, zero: 0, apfs: vec![], votes: HashMap::new(), nx: HashSet::new() };
+        let mut st = DeepState { until: 0, skip, zero: 0, apfs: vec![], votes: HashMap::new(), nx: HashSet::new(), passed: vec![] };
         let (mut done, mut pos) = (0u64, 0u64);
         std::thread::scope(|sc| {
             sc.spawn(move || {
@@ -311,7 +279,7 @@ impl<'a> Scan<'a> {
         });
         let finished = !stopped();
         self.say(json!({"t":"phase","name":"Rebuilding deleted files"}));
-        self.finish(st.apfs, st.votes);
+        self.finish(&mut st);
         if total > 64 << 20 && st.zero as f64 > done as f64 * 0.95 {
             self.note(format!(
                 "{}% of the scanned free space reads as zeros. That is normal for a new or erased disk, and for SSDs with TRIM: deleted data there is gone for any software.",
@@ -343,6 +311,11 @@ impl<'a> Scan<'a> {
             }
             self.metadata(abs, s, &fetch, st);
             if abs < st.until {
+                // The file being stepped over may turn out to be split; look again later.
+                let ext = |v: &&Volume| matches!(&v.deep, Deep::Ext(c) if c.by_maps() && abs >= v.base && (abs - v.base) % c.bs == 0);
+                if st.passed.len() < 1_000_000 && self.vols.iter().any(|v| ext(&v)) {
+                    st.passed.extend(carve::detect(s).map(|k| (abs, k)));
+                }
                 continue;
             }
             if let Some(k) = carve::detect(s) {
@@ -432,6 +405,14 @@ impl<'a> Scan<'a> {
                         guard(|| Some(c.node(abs, &b)));
                     }
                 }
+                Deep::Ext(c) if (abs - v.base) % c.bs == 0 && ext::is_dir(s) => {
+                    let b = fetch(abs, c.bs as usize);
+                    guard(|| Some(c.dir(&b)));
+                }
+                Deep::Ext(c) if (abs - v.base) % c.bs == 0 && c.maybe_map(s) => {
+                    let b = fetch(abs, c.bs as usize);
+                    c.map_block(abs, &b);
+                }
                 _ => continue,
             }
             for f in &mut found {
@@ -479,6 +460,12 @@ impl<'a> Scan<'a> {
             }
             bases = vec![apfs::base_of(self.src, abs, &b)];
             (5, Some(b))
+        } else if ext::is_super(s) {
+            bases = vec![ext::base_of(s, abs)];
+            if bases[0].is_none_or(|b| self.vols.iter().any(|v| v.base == b && v.kind.starts_with("ext"))) {
+                return;
+            }
+            (6, Some([&[0u8; 1024][..], &self.src.get(abs, 1024)].concat()))
         } else {
             return;
         };
@@ -497,14 +484,17 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn finish(&mut self, leaves: Vec<u64>, votes: HashMap<u64, u32>) {
-        let mut out = Vec::new();
+    fn finish(&mut self, st: &mut DeepState) {
+        let (leaves, votes) = (std::mem::take(&mut st.apfs), std::mem::take(&mut st.votes));
+        let src = self.src;
+        let mut out: Vec<FileRec> = Vec::new();
         for v in &mut self.vols {
             let title = v.title();
             let r = match &mut v.deep {
                 Deep::Ntfs(g) => guard(|| Some(ntfs::finish(g))),
                 Deep::Hfs(c) => guard(|| Some(c.finish())),
                 Deep::Apfs(c) => guard(|| Some(c.finish())),
+                Deep::Ext(c) => guard(|| Some(c.finish(src))),
                 _ => None,
             };
             out.extend(r.unwrap_or_default().into_iter().map(|mut f| {
@@ -531,10 +521,11 @@ impl<'a> Scan<'a> {
         let key = |f: &FileRec| (f.path.clone(), f.name.clone(), f.size, f.start());
         let keys: HashSet<_> = out.iter().map(key).collect();
         let names: HashSet<_> = out.iter().map(|f| (&f.fs, &f.path, &f.name)).collect();
+        let starts: HashSet<_> = out.iter().map(|f| (f.size, f.start())).collect();
         let old: Vec<u64> = self
             .files
             .iter()
-            .filter(|f| matches!(f.state, State::Deleted | State::Lost) && names.contains(&(&f.fs, &f.path, &f.name)) && !keys.contains(&key(f)))
+            .filter(|f| matches!(f.state, State::Deleted | State::Lost) && (names.contains(&(&f.fs, &f.path, &f.name)) || f.name.starts_with("inode ") && starts.contains(&(f.size, f.start()))) && !keys.contains(&key(f)))
             .map(|f| f.id)
             .collect();
         if !old.is_empty() {
@@ -544,6 +535,57 @@ impl<'a> Scan<'a> {
         }
         for f in out {
             self.add(f);
+        }
+        self.flush();
+        let whole: Vec<FileRec> = self.vols.iter().filter_map(|v| if let Deep::Ext(c) = &v.deep { Some(c) } else { None }).flat_map(|c| guard(|| Some(c.from_maps(src))).unwrap_or_default()).collect();
+        let none = whole.is_empty();
+        self.replace(whole);
+        if none {
+            return;
+        }
+        for f in self.files.iter().filter(|f| f.state != State::Existing && f.chance == Chance::High && !self.dropped.contains(&f.id)) {
+            let mut left = f.size;
+            for e in &f.extents {
+                if e.0 != HOLE {
+                    st.skip.push(e.0, e.1.min(left));
+                }
+                left = left.saturating_sub(e.1);
+            }
+        }
+        st.skip.seal();
+        st.until = 0;
+        for (abs, k) in std::mem::take(&mut st.passed) {
+            if abs >= st.until && st.skip.end_of(abs).is_none() && !stopped() {
+                self.carve(abs, k, st);
+            }
+        }
+        self.replace(vec![]);
+    }
+
+    /// Complete files that supersede whatever was carved out of their blocks.
+    fn replace(&mut self, whole: Vec<FileRec>) {
+        let mut area = Ranges::default();
+        // Parts of a file that is back under its own name are not files of their own.
+        let named = self.files.iter().filter(|f| f.state != State::Carved && f.chance == Chance::High && !self.dropped.contains(&f.id));
+        for f in whole.iter().chain(named) {
+            f.extents.iter().filter(|e| e.0 != HOLE).for_each(|e| area.push(e.0, e.1));
+        }
+        area.seal();
+        // Without a signature to prove the name right, only hide pieces of the same type.
+        let mut same: HashMap<&str, Ranges> = HashMap::new();
+        for f in self.files.iter().filter(|f| f.state != State::Carved && f.chance == Chance::Medium && !self.dropped.contains(&f.id)) {
+            f.extents.iter().filter(|e| e.0 != HOLE).for_each(|e| same.entry(&f.ext).or_default().push(e.0, e.1));
+        }
+        same.values_mut().for_each(Ranges::seal);
+        let old: Vec<u64> = self.files.iter().filter(|f| f.state == State::Carved && !self.dropped.contains(&f.id) && f.start().is_some_and(|s| area.end_of(s).is_some() || same.get(f.ext.as_str()).is_some_and(|r| r.end_of(s).is_some()))).map(|f| f.id).collect();
+        if !old.is_empty() {
+            self.say(json!({"t":"drop","ids":old}));
+            self.dropped.extend(old);
+        }
+        for f in whole {
+            if f.start().is_none_or(|s| !self.starts.contains_key(&s)) {
+                self.add(f);
+            }
         }
         self.flush();
     }
@@ -571,6 +613,8 @@ struct DeepState {
     apfs: Vec<u64>,
     votes: HashMap<u64, u32>,
     nx: HashSet<Vec<u8>>,
+    /// Signatures inside a file that was being stepped over.
+    passed: Vec<(u64, &'static str)>,
 }
 
 /// What the app needs to list a file; block maps stay in the session.

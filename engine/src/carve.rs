@@ -613,7 +613,20 @@ fn flac(w: &Win) -> Option<Hit> {
             (None, Some(n)) => {
                 // `n` frames were found. Trailing slack is harmless to decoders.
                 let ok = total == 0 || minb != maxb || n * maxb >= total;
-                let tail = b.len() as u64;
+                // The last frame ends where its CRC-16 works out; slack after it is zero.
+                let least = (be32(&s, 11) & 0xff_ffff) as usize;
+                let (mut c, mut first, mut best) = (0u16, None, None);
+                for (i, &x) in b.iter().enumerate().take(max_frame as usize) {
+                    c = crc16(c, x);
+                    if c == 0 && i + 1 >= least.max(8) {
+                        first = first.or(Some(i + 1));
+                        let slack = slice(&b, i + 1, (512 - (last as usize + i + 1) % 512) % 512);
+                        if best.is_none() && x != 0 && is_zero(slack) {
+                            best = Some(i + 1);
+                        }
+                    }
+                }
+                let tail = best.or(first).unwrap_or(b.len()) as u64;
                 return hit("flac", last + tail.min(max_frame), ok, if ok { "All audio frames present" } else { CUT });
             }
             (Some((i, _)), n) => {
@@ -622,6 +635,13 @@ fn flac(w: &Win) -> Option<Hit> {
             }
         }
     }
+}
+fn crc16(mut c: u16, x: u8) -> u16 {
+    c ^= (x as u16) << 8;
+    for _ in 0..8 {
+        c = if c & 0x8000 != 0 { c << 1 ^ 0x8005 } else { c << 1 };
+    }
+    c
 }
 /// Frame (or sample) number if `b` starts with a valid FLAC frame header.
 fn flac_frame(b: &[u8]) -> Option<u64> {

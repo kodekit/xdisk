@@ -24,7 +24,8 @@ struct Map {
 }
 
 pub fn run(source: &str, out: &str) -> io::Result<()> {
-    let src = Source::open(source)?;
+    // The disk as it is, without assembling or unpacking anything.
+    let src = Source::new(crate::storage::device(source)?);
     let mp = format!("{out}.map");
     let print = fingerprint(&src);
     let (mut m, resumed) = match fs::read(&mp) {

@@ -3,6 +3,7 @@
 
 pub mod apfs;
 pub mod exfat;
+pub mod ext;
 pub mod fat;
 pub mod hfs;
 pub mod ntfs;
@@ -35,6 +36,7 @@ pub enum Deep {
     Ntfs(ntfs::Geo),
     Hfs(Box<hfs::Ctx>),
     Apfs(Box<apfs::Ctx>),
+    Ext(Box<ext::Ctx>),
 }
 
 impl Volume {
@@ -59,6 +61,8 @@ pub fn open_with(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
         apfs::open(src, base, b)
     } else if has(b, 1024, b"H+") || has(b, 1024, b"HX") {
         hfs::open(src, base, &b[1024..])
+    } else if ext::is_super(slice(b, 1024, 1024)) {
+        ext::open(src, base, &b[1024..2048])
     } else if has(b, 510, b"\x55\xAA") {
         fat::open(src, base, b)
     } else {
@@ -74,11 +78,35 @@ pub fn opaque(b: &[u8]) -> Option<&'static str> {
         Some("LUKS-encrypted")
     } else if has(b, 88, b"CS\x01\x00") {
         Some("CoreStorage (legacy FileVault or Fusion)")
-    } else if has(b, 1080, b"\x53\xEF") {
-        Some("Linux ext2/3/4: names are not supported, content signatures are still scanned")
     } else {
         None
     }
+}
+
+/// Give a file without a name an extension that fits its contents.
+pub fn unnamed(src: &Source, f: &mut FileRec) {
+    let rd = crate::model::FileRd::new(src, f);
+    let n = rd.len();
+    let head = rd.get(0, 512.min(n) as usize);
+    let hit = crate::carve::detect(&head).and_then(|k| crate::carve::validate(k, &crate::source::Win::new(&rd, 0, n)));
+    if let Some(h) = hit {
+        f.name = format!("{}.{}", f.name, h.ext);
+        f.ext = h.ext.into();
+        f.cat = crate::model::category(h.ext).into();
+    }
+}
+
+/// A file known only by its blocks: accept it if its contents check out completely.
+pub fn carved(src: &Source, ex: Vec<crate::model::Extent>) -> Option<FileRec> {
+    use crate::model::{Chance, FileRd, State};
+    let n = ex.iter().map(|e| e.1).sum();
+    let rd = FileRd::of(src, &ex, n);
+    let k = crate::carve::detect(&rd.get(0, 512))?;
+    let h = crate::carve::validate(k, &crate::source::Win::new(&rd, 0, n)).filter(|h| h.complete)?;
+    let name = format!("{}-{:010x}.{}", h.ext, ex[0].0 / 512, h.ext);
+    let mut f = FileRec::new(name, h.ext.to_uppercase(), h.len, h.time.unwrap_or(0), State::Carved, "Found by content", ex);
+    f.chance = Chance::High;
+    Some(f)
 }
 
 pub fn join(dir: &str, name: &str) -> String {

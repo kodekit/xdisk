@@ -65,14 +65,14 @@ pub fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     None
 }
 
-const fn crc_table() -> [u32; 256] {
+const fn crc_table(poly: u32) -> [u32; 256] {
     let mut t = [0u32; 256];
     let mut i = 0;
     while i < 256 {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 { poly ^ (c >> 1) } else { c >> 1 };
             k += 1;
         }
         t[i] = c;
@@ -80,7 +80,7 @@ const fn crc_table() -> [u32; 256] {
     }
     t
 }
-static CRC: [u32; 256] = crc_table();
+static CRC: [u32; 256] = crc_table(0xEDB88320);
 
 pub fn crc32_update(mut c: u32, b: &[u8]) -> u32 {
     for &x in b {
@@ -90,6 +90,15 @@ pub fn crc32_update(mut c: u32, b: &[u8]) -> u32 {
 }
 pub fn crc32(b: &[u8]) -> u32 {
     !crc32_update(!0, b)
+}
+
+/// CRC-32C (Castagnoli), without the final inversion.
+pub fn crc32c(mut c: u32, b: &[u8]) -> u32 {
+    static T: [u32; 256] = crc_table(0x82F63B78);
+    for &x in b {
+        c = T[((c ^ x as u32) & 0xff) as usize] ^ (c >> 8);
+    }
+    c
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date.

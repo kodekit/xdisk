@@ -2,16 +2,18 @@ mod carve;
 mod fs;
 mod image;
 mod model;
+mod raid;
 mod recover;
 mod scan;
 mod snapshot;
 mod source;
+mod storage;
 mod util;
 
 use recover::err;
 use scan::{emit, Header, STOP};
 use serde_json::json;
-use source::{Rd, Source};
+use source::Rd;
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::Ordering;
@@ -55,18 +57,27 @@ fn run() -> io::Result<()> {
     let mut a = std::env::args().skip(1);
     let cmd = a.next().unwrap_or_default();
     let mut o: HashMap<String, String> = HashMap::new();
+    let mut sources: Vec<String> = vec![];
     while let Some(k) = a.next() {
         let k = k.strip_prefix("--").ok_or_else(|| err(format!("unexpected argument {k}")))?.to_string();
         let v = if matches!(k.as_str(), "quick" | "full" | "flat") { String::new() } else { a.next().ok_or_else(|| err(format!("--{k} needs a value")))? };
+        if k == "source" && !v.is_empty() {
+            sources.push(v.clone());
+        }
         o.insert(k, v);
     }
     let get = |k: &str| o.get(k).map(String::as_str).ok_or_else(|| err(format!("--{k} is required")));
     let opt = |k: &str| o.get(k).map(String::as_str);
-    let device = opt("device").or(opt("source").filter(|s| s.starts_with("/dev/")));
+    // Disks the destination must not be on.
+    let devices: Vec<&str> = match opt("device") {
+        Some(d) => d.split(',').collect(),
+        None => sources.iter().map(String::as_str).filter(|s| !s.starts_with("fd") && !s.contains("://")).collect(),
+    };
+    let sources: &[String] = &sources;
     match cmd.as_str() {
         "scan" => {
             let (spec, out) = (get("source")?, get("session")?);
-            let src = Source::open(spec)?;
+            let src = storage::open(sources, "")?;
             emit(json!({"t":"start","size":src.len()}));
             let print = scan::fingerprint(&src);
             let mut s = scan::Scan::new(&src, false);
@@ -82,6 +93,7 @@ fn run() -> io::Result<()> {
                 source: opt("name").or(opt("device")).unwrap_or(spec).into(),
                 size: src.len(),
                 print,
+                raid: String::new(),
                 created: scan::now(),
                 complete,
                 deep,
@@ -111,12 +123,12 @@ fn run() -> io::Result<()> {
                 None => opt("ids").map(String::from),
             };
             let dest = get("dest")?;
-            if let (Some(d), false) = (device, o.contains_key("flat")) {
-                recover::guard_dest(d, dest)?;
+            if !o.contains_key("flat") {
+                recover::guard_dest(&devices, dest)?;
             }
             recover::run(&recover::Opts {
                 session: get("session")?,
-                source: opt("source").unwrap_or(""),
+                sources,
                 dest,
                 ids: list.map(|l| l.split([',', '\n']).filter_map(|x| x.trim().parse().ok()).collect()),
                 flat: o.contains_key("flat"),
@@ -124,10 +136,8 @@ fn run() -> io::Result<()> {
         }
         "image" => {
             let out = get("out")?;
-            if let Some(d) = device {
-                let p = std::path::Path::new(out).parent().filter(|p| !p.as_os_str().is_empty());
-                recover::guard_dest(d, &p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(".".into()))?;
-            }
+            let p = std::path::Path::new(out).parent().filter(|p| !p.as_os_str().is_empty());
+            recover::guard_dest(&devices, &p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(".".into()))?;
             image::run(get("source")?, out)?;
         }
         "snapdiff" => snapshot::run(get("snapshot")?, get("live")?, opt("sub").unwrap_or("Users"), get("session")?)?,
