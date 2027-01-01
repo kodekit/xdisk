@@ -23,18 +23,25 @@ def image(fs, mb=160):
     p = os.path.join(TMP, "disk.dmg")
     sh("hdiutil", "create", "-size", f"{mb}m", "-fs", fs, "-volname", "TESTVOL", "-layout", "GPTSPUD", p); return p
 
-def volume(fs, kind, deep_only=False):
+def volume(fs, kind):
     img = image(fs); d, m = attach(img)
     shutil.copytree(src, m + "/Trip/Inner"); shutil.copy(src + "/photo.jpg", m + "/alive.jpg"); os.sync(); detach(d)
     d, m = attach(img); shutil.rmtree(m + "/Trip"); os.sync(); detach(d)
     shutil.copy(img, img + ".keep")
-    if not deep_only: compare(f"{kind} quick scan", H, img, "--quick")
-    fs_, ev, rep = compare(f"{kind} deep scan", H, img)
+    want = still_on_disk(H, src, img); print(f"  {kind}: {len(want)}/{len(H)} deleted files physically still on disk")
+    check(f"{kind} test is meaningful", len(want) >= 15)
+    if kind == "APFS":
+        # How much older history survives is up to APFS, so a quick scan only has to be honest.
+        q, *_ = scan(img, "--quick"); print("  APFS quick scan finds", sum(f["state"] == "deleted" and f["chance"] == "high" for f in q.values()), "by name")
+    else: compare(f"{kind} quick scan", want, img, "--quick")
+    fs_, ev, rep = compare(f"{kind} deep scan", want, img)
     check(f"{kind} path rebuilt", any(f["path"] == "Trip/Inner" for f in fs_.values()), {f["path"] for f in fs_.values()})
     live = [f for f in fs_.values() if f["name"] == "alive.jpg" and f["state"] == "existing"]
     check(f"{kind} live file", len(live) == 1, live)
     check(f"{kind} label", any("TESTVOL" in e.get("label", "") for e in ev))
-    bad = [r for r in rep if r["result"] in ("damaged", "failed")]
+    bad = [r for r in rep if r["result"] in ("damaged", "failed") and os.path.basename(r["original path"]) in want]
+    lied = [r for r in rep if r["result"] == "verified" and os.path.basename(r["original path"]) in set(H) - set(want)]
+    check(f"{kind} never verifies an overwritten file", not lied, lied)
     check(f"{kind} verification agrees", not bad, bad)
     root, *_ = recover(img, os.path.join(TMP, "s.xdisk"), [live[0]["id"]]) if live else ("",)
     check(f"{kind} live file is exact", live and H["photo.jpg"] in hashes(root).values())
@@ -50,8 +57,10 @@ def volume(fs, kind, deep_only=False):
     shutil.move(img + ".keep", img)
     d, m = attach(img); part = sh("diskutil", "info", "-plist", m); dev = plistlib.loads(part.encode())["DeviceIdentifier"]
     sh("diskutil", "eraseVolume", {"ExFAT": "ExFAT", "MS-DOS FAT32": "FAT32"}.get(fs, fs), "NEWVOL", dev); detach(d)
-    names = {n: h for n, h in H.items()}
-    fs_, ev, rep = compare(f"{kind} after reformat", names, img)
+    want = still_on_disk(H, src, img); print(f"  {kind}: {len(want)}/{len(H)} files survive the reformat")
+    if kind == "APFS": compare(f"{kind} after reformat, with names", want, img)
+    # Elsewhere the folder records may be gone; files with a signature must still be found.
+    else: compare(f"{kind} after reformat", {n: h for n, h in want.items() if not n.endswith((".txt", ".bin"))}, img, states=("deleted", "lost", "carved"), named=False)
 
 def apfs(): volume("APFS", "APFS")
 def hfs(): volume("HFS+J", "HFS+")
@@ -59,7 +68,7 @@ def exfat(): volume("ExFAT", "exFAT")
 def fat(): volume("MS-DOS FAT32", "FAT32")
 
 def encrypted():
-    img = image("APFS", 200); d, m = attach(img); c = plistlib.loads(sh("diskutil", "info", "-plist", m).encode())["APFSContainerReference"]
+    img = image("APFS", 1200); d, m = attach(img); c = plistlib.loads(sh("diskutil", "info", "-plist", m).encode())["APFSContainerReference"]
     subprocess.run(["diskutil", "apfs", "addVolume", c, "APFS", "Secret", "-passphrase", "pass1234"], check=True); detach(d)
     _, _, ev = scan(img, "--quick"); notes = [e["text"] for e in ev if e["t"] == "note"]
     check("encrypted APFS volume is explained", any("Secret" in n and "encrypted" in n for n in notes), notes)

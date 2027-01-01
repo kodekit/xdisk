@@ -1058,9 +1058,10 @@ fn ole(w: &Win) -> Option<Hit> {
     let (mut top, mut ok) = (None, fats.len() == nfat);
     for (i, &f) in fats.iter().enumerate().rev() {
         let b = w.at((f as u64 + 1) * ss, ss as usize);
-        // A FAT sector marks itself in the FAT.
+        // The FAT accounts for its own sectors; some writers chain them instead of
+        // using the reserved marker, but they are never listed as free.
         let me = f as usize;
-        if me / per == i && le32(&b, me % per * 4) != 0xFFFF_FFFD {
+        if me / per == i && le32(&b, me % per * 4) == 0xFFFF_FFFF {
             ok = false;
         }
         if top.is_none() {

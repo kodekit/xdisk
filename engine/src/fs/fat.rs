@@ -172,7 +172,7 @@ pub fn open(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
         src.get(base + (rsv + nfat * fsz) * bps, (root * 32) as usize)
     };
     for e in rootdir.chunks_exact(32) {
-        if e[0] != 0xE5 && e[0] != 0 && e[11] & 0x3F == 8 {
+        if e[0] != 0xE5 && e[0] != 0 && e[11] != 0x0F && e[11] & 0x18 == 8 {
             g.label = String::from_utf8_lossy(&e[..11]).trim().to_string();
         }
     }

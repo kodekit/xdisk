@@ -42,7 +42,18 @@ def named_as(want, rel):
     have, want = (unicodedata.normalize("NFC", x) for x in (os.path.basename(rel), want))
     return have == want or have == "_" + want[1:]
 
-def compare(title, want, img, *args, states=("deleted", "lost"), named=True, allow=()):
+def still_on_disk(want, folder, img):
+    """Files whose every 512-byte block still exists on the image. The rest were
+    overwritten by the file system itself and nothing could bring them back."""
+    blocks = set()
+    with open(img, "rb") as f:
+        while b := f.read(1 << 20): blocks.update(hash(b[i:i + 512]) for i in range(0, len(b), 512))
+    def ok(n):
+        b = open(os.path.join(folder, n), "rb").read()
+        return all(hash(b[i:i + 512]) in blocks for i in range(0, len(b) - 511, 512))
+    return {n: h for n, h in want.items() if ok(n)}
+
+def compare(title, want, img, *args, states=("deleted", "lost"), named=True):
     """Scan, recover, and demand that every wanted file is back byte for byte."""
     files, s, ev = scan(img, *args)
     ids = [i for i, f in files.items() if f["state"] in states and f["chance"] != "none"]
@@ -50,7 +61,7 @@ def compare(title, want, img, *args, states=("deleted", "lost"), named=True, all
     got = {}
     for rel, h in (hashes(root) if root else {}).items(): got.setdefault(h, []).append(rel)
     ok = lambda n, h: h in got and (not named or any(named_as(n, g) for g in got[h]))
-    miss = [n for n, h in want.items() if not ok(n, h) and not any(a in n for a in allow)]
+    miss = [n for n, h in want.items() if not ok(n, h)]
     if miss and os.environ.get("KEEP"):
         os.makedirs(os.environ["KEEP"], exist_ok=True); shutil.copy(img, os.path.join(os.environ["KEEP"], title.replace(" ", "-") + ".img"))
     check(f"{title}: {len(want) - len(miss)}/{len(want)} recovered byte-exact", not miss, f"missing {miss}")
