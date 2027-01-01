@@ -2,39 +2,7 @@
 from the contents. Arrays are built here in Python, apart from the engine's own code."""
 import random, sys, time
 from volumes_lib import *
-
-def stripe(data, level, layout, chunk, n):
-    """Split `data` over n disks the way Linux md does; level 5/6 layouts by name."""
-    dp = {0: n, 5: n - 1, 6: n - 2}[level]; rows = (len(data) + dp * chunk - 1) // (dp * chunk)
-    data = data.ljust(rows * dp * chunk, b"\0"); disks = [bytearray(rows * chunk) for _ in range(n)]
-    for r in range(rows):
-        c = [data[(r * dp + i) * chunk:(r * dp + i + 1) * chunk] for i in range(dp)]
-        if level == 0: where = list(range(n))
-        else:
-            p = n - 1 - r % n if layout[0] == "l" else r % n
-            if level == 5:
-                where = [(p + 1 + i) % n for i in range(dp)] if layout[1] == "s" else [d for d in range(n) if d != p]
-                q = None
-            else:
-                q = (p + 1) % n
-                where = [(p + 2 + i) % n for i in range(dp)] if layout[1] == "s" else [d for d in range(n) if d not in (p, q)]
-            if any(map(any, c)):
-                x = 0
-                for b in c: x ^= int.from_bytes(b, "little")
-                disks[p][r * chunk:(r + 1) * chunk] = x.to_bytes(chunk, "little")
-                if q is not None: disks[q][r * chunk:(r + 1) * chunk] = qsum(c, chunk)
-        for i, d in enumerate(where): disks[d][r * chunk:(r + 1) * chunk] = c[i]
-    return disks
-
-M7 = M8 = None
-def qsum(c, chunk):
-    """Q = sum of g^i * D_i, by Horner's rule on big integers, eight bits per lane."""
-    global M7, M8
-    ones = int.from_bytes(b"\x01" * chunk, "little"); q = 0
-    for b in reversed(c):
-        hi = q >> 7 & ones
-        q = ((q & ones * 0x7f) << 1) ^ hi * 0x1d ^ int.from_bytes(b, "little")
-    return q.to_bytes(chunk, "little")
+from stripes import stripe
 
 def case(fskind, level, layout, chunk, n, seed, missing=0, table=False):
     title = f"{fskind} RAID{level} {layout} {chunk >> 10}K x{n}" + (f" without {missing} disk" if missing else "") + (" partitioned" if table else "")
@@ -50,9 +18,9 @@ def case(fskind, level, layout, chunk, n, seed, missing=0, table=False):
     want = "/".join(str(order.index(d)) if d in order else "-" for d in range(n))
     if os.environ.get("KEEP"): shutil.copytree(TMP, os.environ["KEEP"], dirs_exist_ok=True)
     r = [e for e in engine("raid", *sources(paths)) if e["t"] == "raid"][0]
-    spec = r["found"][0] if r["found"] else {}
+    spec = r["layouts"][0] if r["layouts"] else {}
     exp = f"raid{level},{layout},{chunk >> 10}K,{want}" if chunk < 1 << 20 else f"raid{level},{layout},{chunk >> 20}M,{want}"
-    check(f"{title}: geometry", spec.get("spec") == exp and spec["sure"], (exp, r["found"][:3])); print(f"       {time.time() - t:.1f} s, {spec.get('agree')} of {spec.get('of')} agree, next {spec.get('next')}, {spec.get('files')} files open, {spec.get('bad')} bad")
+    check(f"{title}: geometry", spec.get("spec") == exp and spec["sure"], (exp, r["layouts"][:3])); print(f"       {time.time() - t:.1f} s, {spec.get('agree')} of {spec.get('of')} agree, next {spec.get('next')}, {spec.get('files')} files open, {spec.get('bad')} bad")
     fs_, s, ev = scan(paths, "--quick")
     ids = [i for i, f in fs_.items() if f["state"] == "deleted" and f["chance"] != "none"]
     root, *_ = recover(paths, s, ids) if ids else ("",)
@@ -68,11 +36,26 @@ def t5(): case("ext4", 6, "ls", 64 << 10, 5, 6)
 def t6(): case("ntfs", 5, "rs", 16 << 10, 5, 7, missing=1)
 def t7(): case("fat32", 5, "ra", 32 << 10, 4, 8)
 def t8(): case("ext3", 5, "ls", 64 << 10, 3, 9)
+def handover():
+    """The way the Mac app works: descriptors through a socket, and a saved scan whose
+    disks come back in another order."""
+    import socket
+    img = raw(TMP + "/v.img", 200); make("ext4", img); parts = []
+    for i, d in enumerate(stripe(open(img, "rb").read(), 5, "ls", 65536, 4)):
+        if i != 2: parts.append(f"{TMP}/m{i}.img"); open(parts[-1], "wb").write(d)
+    def run(order, *a):
+        fds = [os.open(p, os.O_RDONLY) for p in order]; x, y = socket.socketpair(); socket.send_fds(x, [b"d"], fds); x.close()
+        r = subprocess.run([ENGINE, *a, *(v for i in range(len(fds)) for v in ("--source", f"in:{i}"))], stdin=y, capture_output=True, text=True); y.close(); [os.close(f) for f in fds]
+        return [json.loads(l) for l in r.stdout.splitlines()]
+    s = TMP + "/h.x"; ev = run(parts, "scan", "--quick", "--session", s); check("scan through handed over descriptors", ev[-1]["t"] == "done", ev[-1])
+    head = json.loads(open(s).readline()); check("the session remembers its disks", len(head["inputs"]) == 3 and head["inputs"][0][0].startswith("size:"), head)
+    for order in (parts, parts[::-1], parts[1:] + parts[:1]):
+        d = TMP + "/back"; shutil.rmtree(d, ignore_errors=True); ev = run(order, "recover", "--session", s, "--dest", d); got = set(hashes(d).values()); check("recovered with the disks in any order", not set(H.values()) - got, ev[-1])
 def unrelated():
     a, b = TMP + "/a.img", TMP + "/b.img"
     for k, p in (("ext4", a), ("ntfs", b)): raw(p, 200); make(k, p)
     r = [e for e in engine("raid", "--source", a, "--source", b) if e["t"] == "raid"][0]
-    check("unrelated disks are not taken for an array", not any(f["sure"] for f in r["found"]), r)
+    check("unrelated disks are not taken for an array", not any(f["sure"] for f in r["layouts"]), r)
     fs_, *_ = compare("unrelated disks scanned side by side", H, [a, b], "--quick")
     check("both disks are listed", {f["fs"] for f in fs_.values()} == {"ext4", "NTFS"}, {f["fs"] for f in fs_.values()})
-main([unrelated, t0, t1, t2, t3, t4, t5, t6, t7, t8], __file__)
+main([handover, unrelated, t0, t1, t2, t3, t4, t5, t6, t7, t8], __file__)

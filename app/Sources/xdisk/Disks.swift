@@ -77,11 +77,12 @@ final class ScanSource {
     let detail: String
     /// Engine arguments naming the source.
     let args: [String]
-    let handle: FileHandle?
+    let handles: [FileHandle]
+    let env: [String: String]
     private let cleanup: (() -> Void)?
 
-    init(title: String, detail: String, args: [String], handle: FileHandle? = nil, cleanup: (() -> Void)? = nil) {
-        (self.title, self.detail, self.args, self.handle, self.cleanup) = (title, detail, args, handle, cleanup)
+    init(title: String, detail: String, args: [String], handles: [FileHandle] = [], env: [String: String] = [:], cleanup: (() -> Void)? = nil) {
+        (self.title, self.detail, self.args, self.handles, self.env, self.cleanup) = (title, detail, args, handles, env, cleanup)
     }
     deinit { cleanup?() }
 
@@ -95,7 +96,52 @@ final class ScanSource {
             default: throw EngineError(message: String(cString: strerror(-fd)))
             }
         }
-        return ScanSource(title: title, detail: id, args: ["--source", "fd:0", "--device", id] + (name.map { ["--name", $0] } ?? []), handle: FileHandle(fileDescriptor: fd, closeOnDealloc: true), cleanup: cleanup)
+        return ScanSource(title: title, detail: id, args: ["--source", "fd:0", "--device", id] + (name.map { ["--name", $0] } ?? []), handles: [FileHandle(fileDescriptor: fd, closeOnDealloc: true)], cleanup: cleanup)
+    }
+
+    /// Several sources as one. `raid` is a layout, or empty to work it out.
+    static func several(_ parts: [ScanSource], title: String, raid: String = "") -> ScanSource {
+        if parts.count == 1 { return parts[0] }
+        let handles = parts.flatMap(\.handles)
+        var args: [String] = [], devices: [String] = [], next = 0
+        for p in parts {
+            guard let i = p.args.firstIndex(of: "--source") else { continue }
+            if p.handles.isEmpty {
+                args += ["--source", p.args[i + 1]]
+            } else {
+                // A single descriptor arrives as standard input itself, several through a socket.
+                args += ["--source", handles.count == 1 ? "fd:0" : "in:\(next)"]
+                next += 1
+            }
+            if let d = p.args.firstIndex(of: "--device") { devices.append(p.args[d + 1]) } else { devices.append(p.args[i + 1]) }
+        }
+        args += ["--device", devices.joined(separator: ","), "--name", title]
+        if !raid.isEmpty { args += ["--raid", raid] }
+        // The parts are kept until the end, so attached images stay attached.
+        return ScanSource(title: title, detail: "\(parts.count) disks", args: args, handles: handles, env: parts.reduce(into: [:]) { $0.merge($1.env) { $1 } }) { _ = parts }
+    }
+
+    /// A disk of another computer. The password is only ever kept in memory.
+    static func remote(_ login: Login, path: String) -> ScanSource {
+        ScanSource(title: "\(login.host): \((path as NSString).lastPathComponent)", detail: path, args: ["--source", login.address + path], env: login.env)
+    }
+
+    /// The sources of a saved scan, by what the session noted about them.
+    static func again(_ inputs: [String], title: String) async throws -> ScanSource {
+        var free = await Disk.all(), parts: [ScanSource] = []
+        for i in inputs {
+            if i.hasPrefix("ssh://") {
+                guard let l = await Login.known(for: i) else { throw EngineError(message: "Sign in to \(URL(string: i)?.host() ?? "the NAS") on the Network page first, then try again.") }
+                parts.append(ScanSource(title: title, detail: i, args: ["--source", i], env: l.env))
+            } else if i.hasPrefix("size:"), let n = Int64(i.dropFirst(5)) {
+                guard let k = free.firstIndex(where: { $0.size == n }) else { throw EngineError(message: "Connect all disks that were scanned (one of \(n.formatted(.byteCount(style: .file))) is missing) and try again.") }
+                parts.append(try await device(free.remove(at: k).id, title: title))
+            } else {
+                guard FileManager.default.fileExists(atPath: i) else { throw EngineError(message: "The disk image \u{201C}\(i)\u{201D} is not there any more.") }
+                parts.append(ScanSource(title: title, detail: i, args: ["--source", i]))
+            }
+        }
+        return several(parts, title: title)
     }
 
     /// Raw images are read directly; packed ones are attached read-only, unmounted.

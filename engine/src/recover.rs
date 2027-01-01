@@ -63,7 +63,7 @@ pub fn run(o: &Opts) -> io::Result<()> {
     let src = match &snap {
         Some(_) => None,
         None => {
-            let d = crate::storage::open(o.sources, &s.head.raid)?;
+            let d = crate::storage::open_as(o.sources, &s.head.raid, &s.head.inputs)?;
             if d.len() != s.head.size {
                 return Err(err("This is not the disk that was scanned (different size)."));
             }

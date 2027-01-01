@@ -82,7 +82,7 @@ struct ResultsView: View {
         .frame(minHeight: 52)
     }
     private var line: String {
-        if scan.isSnapshot { return "Comparing files: \(scan.checked.formatted()) checked" }
+        if scan.isSnapshot { return "Looking through files: \(scan.checked.formatted()) checked" }
         var s = scan.phase == .paused ? "Paused" : scan.step
         if scan.total > 0 {
             s += ": \(scan.done.formatted(.byteCount(style: .file))) of \(scan.total.formatted(.byteCount(style: .file))) free space"
@@ -147,7 +147,7 @@ struct ResultsView: View {
                 ContentUnavailableView("Nothing to show", systemImage: "magnifyingglass", description: Text(
                     !scan.search.isEmpty || scan.category != nil ? "No file matches the filter."
                         : scan.hopeless > 0 ? "\(scan.hopeless) deleted files were found, but their contents are gone. The Show menu lists them."
-                        : scan.isSnapshot ? "Nothing is missing compared with this snapshot." : "No deleted files were found."))
+                        : scan.isSnapshot ? "No missing files were found here. The notes say what was searched." : "No deleted files were found."))
             }
         }
     }

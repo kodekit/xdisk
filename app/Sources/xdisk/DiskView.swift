@@ -103,7 +103,7 @@ final class ImagingModel: Identifiable {
     init(source: ScanSource, out: URL) { (self.source, self.out) = (source, out) }
     func start() {
         Task {
-            do { try await engine.run(["image", "--out", out.path] + source.args, device: source.handle) { [weak self] in if let e = $0.last { self?.last = e } } }
+            do { try await engine.run(["image", "--out", out.path] + source.args, devices: source.handles, env: source.env) { [weak self] in if let e = $0.last { self?.last = e } } }
             catch { self.error = error.localizedDescription }
             finished = true
         }

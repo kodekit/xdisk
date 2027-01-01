@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Page: Hashable {
-    case disk(Disk), snapshots, session(SavedSession)
+    case disk(Disk), raid, network, snapshots, session(SavedSession)
 }
 
 @MainActor @Observable
@@ -13,6 +13,8 @@ final class AppModel {
     var scan: ScanModel?
     var error: String?
     var loaded = false
+    let raid = RaidModel()
+    let network = NetworkModel()
 
     func reload() async {
         disks = await Disk.all()
@@ -36,6 +38,12 @@ final class AppModel {
         page = nil
         attempt { let m = ScanModel(source: try await .image(url)); m.onEnd = { self.sessions = Sessions.all() }; m.scan(quick: quick); return m }
     }
+    func scan(_ source: @escaping () async throws -> ScanSource, quick: Bool) {
+        attempt { let m = ScanModel(source: try await source()); m.onEnd = { self.sessions = Sessions.all() }; m.scan(quick: quick); return m }
+    }
+    func search(share url: URL) {
+        attempt { let m = ScanModel(source: ScanSource(title: url.lastPathComponent, detail: url.path, args: ["--source", url.path]), snapshot: true); m.searchShare(); return m }
+    }
     func compare(_ s: Snapshot) {
         attempt { let m = ScanModel(source: try await s.mount(), snapshot: true); m.compareSnapshot(); return m }
     }
@@ -51,7 +59,7 @@ final class AppModel {
     }
     func openImagePanel() {
         let p = NSOpenPanel()
-        p.message = "Choose a disk image (.dmg, .img, .dd, .raw, .iso\u{2026})"
+        p.message = "Choose a disk image: raw, .dmg, .vmdk, .vhd, .vhdx, .vdi, .qcow2, .E01\u{2026}"
         p.prompt = "Scan"
         p.treatsFilePackagesAsDirectories = false
         Task { if let u = await p.pick() { scan(image: u) } }
@@ -88,6 +96,10 @@ struct XdiskApp: App {
                     // `xdisk --scan image.dmg` starts a scan straight away.
                     let a = CommandLine.arguments
                     if let i = a.firstIndex(of: "--scan"), i + 1 < a.count { model.scan(image: URL(fileURLWithPath: a[i + 1])) }
+                    if let i = a.firstIndex(of: "--raid") {
+                        model.raid.images = a[(i + 1)...].filter { !$0.hasPrefix("-") }.map { URL(fileURLWithPath: $0) }
+                        model.page = .raid
+                    }
                     await model.reload()
                 }
         }
@@ -101,6 +113,7 @@ struct XdiskApp: App {
     }
 }
 
+/// `xdisk --raid a.img b.img` opens the RAID page with these images.
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var leaving: Page??
@@ -121,6 +134,10 @@ struct MainView: View {
                 }
                 if model.disks.contains(where: \.isImage) {
                     Section("Attached Images") { rows(model.disks.filter(\.isImage)) }
+                }
+                Section("More Sources") {
+                    Label("RAID & Multiple Disks", systemImage: "square.stack.3d.up").tag(Page.raid)
+                    Label("Network & NAS", systemImage: "network").tag(Page.network)
                 }
                 Section("This Mac") {
                     Label("Snapshots", systemImage: "clock.arrow.circlepath").tag(Page.snapshots)
@@ -157,6 +174,8 @@ struct MainView: View {
             } else {
                 switch model.page {
                 case .disk(let d)?: DiskView(disk: d)
+                case .raid?: RaidView(raid: model.raid)
+                case .network?: NetworkView(network: model.network)
                 case .snapshots?: SnapshotsView()
                 default: Welcome()
                 }
@@ -195,7 +214,7 @@ struct Welcome: View {
         ContentUnavailableView {
             Label("Choose where the files were", systemImage: "externaldrive.badge.questionmark")
         } description: {
-            Text("Pick a disk on the left, or drop a disk image here.\nFor files deleted from this Mac\u{2019}s own disk, start with Snapshots.\n\nUntil the files are back, avoid using the disk they were on.")
+            Text("Pick a disk on the left, or drop a disk image here.\nFor files deleted from this Mac\u{2019}s own disk, start with Snapshots.\nFor a NAS, see Network & NAS.\n\nUntil the files are back, avoid using the disk they were on.")
         } actions: {
             Button("Open Disk Image\u{2026}") { model.openImagePanel() }
         }

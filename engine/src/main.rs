@@ -88,7 +88,7 @@ fn run() -> io::Result<()> {
     // Disks the destination must not be on.
     let devices: Vec<&str> = match opt("device") {
         Some(d) => d.split(',').collect(),
-        None => sources.iter().map(String::as_str).filter(|s| !s.starts_with("fd")).collect(),
+        None => sources.iter().map(String::as_str).filter(|s| !s.starts_with("fd:") && !s.starts_with("in:")).collect(),
     };
     let sources: &[String] = &sources;
     match cmd.as_str() {
@@ -111,6 +111,8 @@ fn run() -> io::Result<()> {
                 size: src.len(),
                 print,
                 raid: src.raid.clone(),
+                // Descriptors mean nothing later; a disk is looked for by its size.
+                inputs: src.inputs.iter().zip(sources).map(|((n, p), s)| (if s.starts_with("fd:") || s.starts_with("in:") || s.starts_with("/dev/") { format!("size:{n}") } else { s.clone() }, p.clone())).collect(),
                 created: scan::now(),
                 complete,
                 deep,
@@ -127,7 +129,7 @@ fn run() -> io::Result<()> {
             let made: Vec<_> = src.pieces.iter().filter(|p| !p.title.starts_with("Disk ")).map(|p| json!({"title":p.title,"size":p.len})).collect();
             let found = if made.is_empty() { detect::run(&disks, &|s| emit(json!({"t":"phase","name":s}))) } else { vec![] };
             let found: Vec<_> = found.iter().map(|f| json!({"spec":f.spec.to_string(),"title":f.spec.title(),"agree":f.agree,"of":f.of,"next":f.next,"files":f.files,"bad":f.bad,"sure":f.sure})).collect();
-            emit(json!({"t":"raid","volumes":made,"found":found,"notes":src.notes}));
+            emit(json!({"t":"raid","volumes":made,"layouts":found,"notes":src.notes}));
         }
         "list" => {
             let s = recover::load(get("session")?)?;

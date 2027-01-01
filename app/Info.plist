@@ -13,6 +13,8 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSRemovableVolumesUsageDescription</key><string>xdisk reads this disk to find your deleted files. It never writes to it.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>xdisk looks for deleted files in this share’s recycle bins and snapshots.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>xdisk connects to your NAS to read its disks. It never writes to them.</string>
   <key>NSSystemAdministrationUsageDescription</key><string>xdisk asks to read a disk directly. It never writes to it.</string>
 </dict>
 </plist>

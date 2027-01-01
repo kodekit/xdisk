@@ -85,6 +85,7 @@ impl Out {
             size: 0,
             print: String::new(),
             raid: String::new(),
+            inputs: vec![],
             created: now(),
             complete: !stopped(),
             deep: false,

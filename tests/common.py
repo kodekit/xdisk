@@ -69,7 +69,9 @@ def compare(title, want, img, *args, states=("deleted", "lost"), named=True):
     ok = lambda n, h: h in got and (not named or any(named_as(n, g) for g in got[h]))
     miss = [n for n, h in want.items() if not ok(n, h)]
     if miss and os.environ.get("KEEP"):
-        os.makedirs(os.environ["KEEP"], exist_ok=True); shutil.copy(img, os.path.join(os.environ["KEEP"], title.replace(" ", "-") + ".img"))
+        os.makedirs(os.environ["KEEP"], exist_ok=True); 
+        for i, x in enumerate([img] if isinstance(img, str) else img):
+            if os.path.isfile(x): shutil.copy(x, os.path.join(os.environ["KEEP"], f"{title.replace(' ', '-').replace('/', '-')}.{i}.img"))
     check(f"{title}: {len(want) - len(miss)}/{len(want)} recovered byte-exact", not miss, f"missing {miss}")
     return files, ev, rep
 

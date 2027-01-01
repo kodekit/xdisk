@@ -1,3 +1,4 @@
+import CSupport
 import Foundation
 
 struct FileItem: Decodable, Identifiable, Hashable {
@@ -35,6 +36,8 @@ struct SessionHead: Decodable {
     let complete, deep: Bool
     let files: Int
     let notes: [String]
+    /// For several disks: where each one was, as a path, an address or `size:BYTES`, and a sample.
+    var inputs: [[String]]?
 }
 
 /// One JSON line from the engine. Every field is optional; `t` says which apply.
@@ -47,6 +50,30 @@ struct Event: Decodable {
     var found, files, count, checked, verified, unchecked, damaged, failed: Int?
     var complete, stopped, lost: Bool?
     var head: SessionHead?
+    var volumes: [Assembled]?
+    var layouts: [Layout]?
+    var notes: [String]?
+    var disks: [RemoteDisk]?
+}
+/// An array or volume that describes itself.
+struct Assembled: Decodable, Hashable { let title: String; let size: Int64 }
+/// A way the disks may fit together, worked out from their contents.
+struct Layout: Decodable, Hashable, Identifiable {
+    let spec, title: String
+    let agree, of, files, bad: Int
+    let sure: Bool
+    var id: String { spec }
+}
+struct RemoteDisk: Decodable, Hashable, Identifiable {
+    let path, name, kind, level, used_by, mount: String
+    let size: Int64
+    var id: String { path }
+    /// Nothing is built on top of it, so files are read from here.
+    var isTop: Bool { used_by.isEmpty && (kind == "volume" || kind == "array" || !mount.isEmpty) }
+    var detail: String {
+        let what = kind == "array" ? "array, \(level)" : kind
+        return [path, what, mount.isEmpty ? "" : "in use at \(mount)"].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
 }
 
 struct EngineError: LocalizedError {
@@ -64,11 +91,18 @@ final class Engine: @unchecked Sendable {
     }
 
     /// `onEvents` is called on the main actor with batches in order.
-    func run(_ args: [String], device: FileHandle? = nil, onEvents: @escaping @MainActor ([Event]) -> Void) async throws {
+    func run(_ args: [String], devices: [FileHandle] = [], env: [String: String] = [:], onEvents: @escaping @MainActor ([Event]) -> Void) async throws {
         let out = Pipe()
         process.executableURL = Self.binary
         process.arguments = args
-        process.standardInput = device ?? FileHandle.nullDevice
+        if devices.count > 1 {
+            let s = xd_hand_over(devices.map(\.fileDescriptor), Int32(devices.count))
+            guard s >= 0 else { throw EngineError(message: String(cString: strerror(-s))) }
+            process.standardInput = FileHandle(fileDescriptor: s, closeOnDealloc: true)
+        } else {
+            process.standardInput = devices.first ?? FileHandle.nullDevice
+        }
+        if !env.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(env) { $1 } }
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         try process.run()

@@ -101,17 +101,21 @@ final class ScanModel: Identifiable {
         guard let source else { return }
         start(["snapdiff", "--snapshot", source.args[1], "--live", Snapshot.volume, "--session", session.path])
     }
+    func searchShare() {
+        guard let source else { return }
+        start(["share", "--session", session.path] + source.args)
+    }
     func loadSaved() {
         start(["list", "--session", session.path])
     }
     private func start(_ args: [String]) {
         let engine = Engine()
         self.engine = engine
-        let (handle, onEnd) = (source?.handle, onEnd)
+        let (handles, env, onEnd) = (source?.handles ?? [], source?.env ?? [:], onEnd)
         Task { [weak self] in
             defer { onEnd() }
             do {
-                try await engine.run(args, device: handle) { self?.take($0) }
+                try await engine.run(args, devices: handles, env: env) { self?.take($0) }
                 self?.end(.finished)
             } catch { self?.end(.failed(error.localizedDescription)) }
         }
@@ -179,7 +183,11 @@ final class ScanModel: Identifiable {
         if let source { return source }
         guard let head else { throw EngineError(message: "This session cannot be read.") }
         let s: ScanSource
-        if head.source.hasPrefix("/") && !head.source.hasPrefix("/dev/") {
+        if let inputs = head.inputs, !inputs.isEmpty {
+            s = try await .again(inputs.compactMap(\.first), title: title)
+        } else if head.source.hasPrefix("ssh://") {
+            s = try await .again([head.source], title: title)
+        } else if head.source.hasPrefix("/") && !head.source.hasPrefix("/dev/") {
             let url = URL(fileURLWithPath: head.source)
             guard FileManager.default.fileExists(atPath: url.path) else { throw EngineError(message: "The disk image \u{201C}\(url.path)\u{201D} is not there any more.") }
             s = try await .image(url)
@@ -198,7 +206,7 @@ final class ScanModel: Identifiable {
         if let old = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first { return old }
         let src = try await openSource()
         var out: URL?, why: String?
-        try await Engine().run(["recover", "--flat", "--ids", String(f.id), "--session", session.path, "--dest", dir.path] + src.args, device: src.handle) { events in
+        try await Engine().run(["recover", "--flat", "--ids", String(f.id), "--session", session.path, "--dest", dir.path] + src.args, devices: src.handles, env: src.env) { events in
             for e in events where e.t == "result" { if e.result == "failed" { why = e.why } else { out = e.file.map { URL(fileURLWithPath: $0) } } }
         }
         guard let out else { throw EngineError(message: why ?? "This file could not be read.") }
@@ -217,7 +225,7 @@ final class ScanModel: Identifiable {
                 try ids.write(to: list, atomically: true, encoding: .utf8)
                 let e = Engine()
                 recovery = e
-                try await e.run(["recover", "--session", session.path, "--ids-file", list.path, "--dest", folder.path] + src.args, device: src.handle) { [weak self] events in
+                try await e.run(["recover", "--session", session.path, "--ids-file", list.path, "--dest", folder.path] + src.args, devices: src.handles, env: src.env) { [weak self] events in
                     for e in events {
                         if e.t == "progress" { self?.recovering = e }
                         if e.t == "done" {
@@ -237,7 +245,7 @@ struct SavedSession: Identifiable, Hashable {
     let head: SessionHead
     var id: URL { url }
     var date: Date { Date(timeIntervalSince1970: Double(head.created)) }
-    var title: String { head.source.hasPrefix("/") ? (head.source as NSString).lastPathComponent : "Disk, \(head.size.formatted(.byteCount(style: .file)))" }
+    var title: String { head.source.hasPrefix("ssh://") ? (URL(string: head.source)?.host() ?? "NAS") : head.inputs?.isEmpty == false ? head.source : head.source.hasPrefix("/") ? (head.source as NSString).lastPathComponent : "Disk, \(head.size.formatted(.byteCount(style: .file)))" }
     static func == (a: Self, b: Self) -> Bool { a.url == b.url }
     func hash(into h: inout Hasher) { h.combine(url) }
 }

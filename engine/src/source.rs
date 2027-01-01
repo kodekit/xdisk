@@ -66,6 +66,7 @@ impl FileDev {
                 }
                 unsafe { File::from_raw_fd(dup) }
             }
+            None if spec.starts_with("in:") => passed(spec)?,
             None => File::open(spec).map_err(|e| match e.raw_os_error() {
                 Some(libc::EACCES | libc::EPERM | libc::EBUSY) => e,
                 _ => io::Error::new(e.kind(), format!("{spec}: {e}")),
@@ -191,6 +192,32 @@ impl Rd for Map {
 }
 
 /// Block cache for sources where small reads are slow (network, compressed images).
+/// Descriptors handed over by the app through a socket on standard input: `in:0`, `in:1`...
+fn passed(spec: &str) -> io::Result<File> {
+    static GOT: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    let all = GOT.get_or_init(|| unsafe {
+        let mut byte = [0u8; 1];
+        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut ctl = [0u64; 64];
+        let mut m: libc::msghdr = std::mem::zeroed();
+        (m.msg_iov, m.msg_iovlen, m.msg_control, m.msg_controllen) = (&mut iov, 1, ctl.as_mut_ptr().cast(), std::mem::size_of_val(&ctl) as _);
+        let mut v = vec![];
+        if libc::recvmsg(0, &mut m, 0) > 0 {
+            let c = libc::CMSG_FIRSTHDR(&m);
+            if !c.is_null() && (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let n = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
+                v.extend((0..n).map(|i| std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<i32>().add(i))));
+            }
+        }
+        v
+    });
+    let fd = spec[3..].parse::<usize>().ok().and_then(|i| all.get(i)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a disk was not handed over"))?;
+    match unsafe { libc::dup(*fd) } {
+        -1 => Err(io::Error::last_os_error()),
+        d => Ok(unsafe { File::from_raw_fd(d) }),
+    }
+}
+
 pub struct Cached {
     dev: Disk,
     blocks: Mutex<(u64, Blocks)>,
@@ -269,6 +296,8 @@ pub struct Source {
     pub notes: Vec<String>,
     /// Settings of an array without metadata.
     pub raid: String,
+    /// Size and sample of each disk, in the order used.
+    pub inputs: Vec<(u64, String)>,
 }
 #[derive(Clone)]
 pub struct Piece {
@@ -281,7 +310,7 @@ pub struct Piece {
 impl Source {
     pub fn new(dev: Disk) -> Source {
         let size = dev.len();
-        Source { size, sector: dev.sector(), dev, bad: AtomicU64::new(0), pieces: vec![Piece { at: 0, len: size, title: String::new() }], notes: vec![], raid: String::new() }
+        Source { size, sector: dev.sector(), dev, bad: AtomicU64::new(0), pieces: vec![Piece { at: 0, len: size, title: String::new() }], notes: vec![], raid: String::new(), inputs: vec![] }
     }
     /// A single file, without looking inside it.
     pub fn plain(path: &str) -> io::Result<Source> {

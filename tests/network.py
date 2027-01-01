@@ -78,7 +78,7 @@ def smb():
     r, m, c = TMP + "/nas", TMP + "/mnt", TMP + "/smb"; server_tree(r); [os.makedirs(x) for x in (m, c)]; sh("chmod", "-R", "a+rwX", r)
     open(c + "/conf", "w").write(f"[global]\nserver role = standalone\nmap to guest = bad user\nguest account = root\nsmb ports = 4455\nbind interfaces only = yes\ninterfaces = lo\nlock directory = {c}\nstate directory = {c}\ncache directory = {c}\npid directory = {c}\nprivate dir = {c}\nncalrpc dir = {c}\nlog file = {c}/log\n"
         f"[nas]\npath = {r}\nguest ok = yes\nread only = no\nforce user = root\nveto files =\nhide dot files = no\nvfs objects = recycle\nrecycle:repository = .recycle\nrecycle:keeptree = yes\nrecycle:versions = yes\n")
-    p = subprocess.Popen(["smbd", "-F", "--no-process-group", "-s", c + "/conf"]); time.sleep(2)
+    p = subprocess.Popen(["smbd", "-F", "-s", c + "/conf"], start_new_session=True); time.sleep(2)
     try:
         sh("mount", "-t", "cifs", "//127.0.0.1/nas", m, "-o", "guest,port=4455,vers=3.0,mapposix")
         try:

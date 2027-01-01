@@ -35,17 +35,43 @@ pub fn device(spec: &str) -> io::Result<Disk> {
     if d.is_raw() {
         return Ok(Arc::new(d));
     }
-    crate::vdisk::open(Arc::new(d), (!spec.starts_with("fd:")).then_some(path))
+    crate::vdisk::open(Arc::new(d), (!spec.starts_with("fd:") && !spec.starts_with("in:")).then_some(path))
 }
 
 /// Everything named on the command line, assembled.
 /// `raid` describes an array without metadata; empty means find out.
 pub fn open(specs: &[String], raid: &str) -> io::Result<Source> {
+    open_as(specs, raid, &[])
+}
+/// A few blocks from all over a disk; enough to tell the members of an array apart.
+fn sample(d: &Disk) -> String {
+    let step = d.len() / 64 / 4096 * 4096;
+    format!("{:08x}", (0..64).fold(!0, |c, i| crc32_update(c, &d.get(i * step, 4096))))
+}
+/// `order` holds the samples of an earlier scan: the disks are put back in that order.
+pub fn open_as(specs: &[String], raid: &str, order: &[(String, String)]) -> io::Result<Source> {
+    let mut disks = specs.iter().map(|s| device(s)).collect::<io::Result<Vec<_>>>()?;
+    let mut inputs: Vec<(u64, String)> = vec![];
+    if disks.len() > 1 {
+        inputs = disks.iter().map(|d| (d.len(), sample(d))).collect();
+        if order.len() == disks.len() {
+            let mut left: Vec<usize> = (0..disks.len()).collect();
+            let found: Vec<usize> = order.iter().filter_map(|o| left.iter().position(|i| inputs[*i].1 == o.1).map(|p| left.remove(p))).collect();
+            if found.len() == disks.len() {
+                disks = found.iter().map(|i| disks[*i].clone()).collect();
+                inputs = found.iter().map(|i| inputs[*i].clone()).collect();
+            }
+        }
+    }
+    let mut s = assemble(specs, disks, raid)?;
+    s.inputs = inputs;
+    Ok(s)
+}
+fn assemble(specs: &[String], disks: Vec<Disk>, raid: &str) -> io::Result<Source> {
     let bad = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
     if specs.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "--source is required"));
     }
-    let disks = specs.iter().map(|s| device(s)).collect::<io::Result<Vec<_>>>()?;
     if !raid.is_empty() && raid != "none" {
         let s: Spec = raid.parse().map_err(bad)?;
         if s.build(&disks).is_none() {
@@ -618,7 +644,7 @@ impl<'a> Group<'a> {
             pv.insert(n.clone(), (hit.map(|h| nodes[h.node].dev.clone()), hit.map_or(0, |h| h.off).saturating_add(start), p.num("pe_count").unwrap_or(0)));
         }
         if lost > 0 {
-            notes.push(format!("LVM group \u{201C}{vg}\u{201D}: {lost} of {} disks or arrays are missing. Files on them will have gaps.", pv.len()));
+            notes.push(format!("LVM group \u{201C}{vg}\u{201D}: {lost} of {} disks or arrays are missing. Volumes that kept no second copy or parity will have gaps.", pv.len()));
         }
         Group { v, extent: v.num("extent_size").unwrap_or(0).saturating_mul(512).clamp(512, 1 << 40), pv }
     }

@@ -51,3 +51,31 @@ int xd_open_readonly(const char *path) {
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     return fd;
 }
+
+int xd_hand_over(const int *fds, int count) {
+    enum { MAX = 64 };
+    if (count < 1 || count > MAX) return -EINVAL;
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -errno;
+    fcntl(sv[0], F_SETFD, FD_CLOEXEC);
+    fcntl(sv[1], F_SETFD, FD_CLOEXEC);
+    char byte = 'd';
+    struct iovec io = {.iov_base = &byte, .iov_len = 1};
+    union {
+        struct cmsghdr align;
+        char buf[CMSG_SPACE(sizeof(int) * MAX)];
+    } u;
+    memset(&u, 0, sizeof u);
+    struct msghdr msg = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = u.buf, .msg_controllen = CMSG_SPACE(sizeof(int) * count)};
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int) * count);
+    memcpy(CMSG_DATA(c), fds, sizeof(int) * count);
+    ssize_t n = sendmsg(sv[0], &msg, 0);
+    int e = errno;
+    close(sv[0]);
+    if (n == 1) return sv[1];
+    close(sv[1]);
+    return -e;
+}
