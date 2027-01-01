@@ -104,48 +104,56 @@ struct RaidView: View {
     @Bindable var raid: RaidModel
 
     var body: some View {
-        Form {
-            Section {
-                Text("Connect the disks of the array to this Mac, or use images of them, and choose all that you have. One or two may be missing if the array had redundancy.").foregroundStyle(.secondary)
-            }
-            Section {
-                ForEach(model.disks.filter { !$0.isInternal || $0.isImage }) { d in
-                    Toggle(isOn: Binding { raid.picked.contains(d.id) } set: { if $0 { raid.picked.insert(d.id) } else { raid.picked.remove(d.id) } }) {
-                        Text(d.name)
-                        Text("\(d.id), \(d.size.formatted(.byteCount(style: .file)))")
+        ScrollViewReader { view in
+            Form {
+                Section {
+                    Text("Connect the disks of the array to this Mac, or use images of them, and choose all that you have. One or two may be missing if the array had redundancy.").foregroundStyle(.secondary)
+                }
+                Section {
+                    ForEach(model.disks.filter { !$0.isInternal || $0.isImage }) { d in
+                        Toggle(isOn: Binding { raid.picked.contains(d.id) } set: { if $0 { raid.picked.insert(d.id) } else { raid.picked.remove(d.id) } }) {
+                            Text(d.name)
+                            Text("\(d.id), \(d.size.formatted(.byteCount(style: .file)))")
+                        }
                     }
-                }
-                ForEach(raid.images, id: \.self) { u in
-                    LabeledContent {
-                        Button("Remove") { raid.images.removeAll { $0 == u } }
-                    } label: {
-                        Text(u.lastPathComponent)
-                        Text(u.deletingLastPathComponent().path)
+                    ForEach(raid.images, id: \.self) { u in
+                        LabeledContent {
+                            Button("Remove") { raid.images.removeAll { $0 == u } }
+                        } label: {
+                            Text(u.lastPathComponent)
+                            Text(u.deletingLastPathComponent().path)
+                        }
                     }
+                    if model.disks.allSatisfy({ $0.isInternal && !$0.isImage }) && raid.images.isEmpty { Text("No external disks are connected.").foregroundStyle(.secondary) }
+                } header: { Text("Disks") } footer: {
+                    HStack { Spacer(); Button("Add Images\u{2026}") { addImages() } }
                 }
-                if model.disks.allSatisfy({ $0.isInternal && !$0.isImage }) && raid.images.isEmpty { Text("No external disks are connected.").foregroundStyle(.secondary) }
-            } header: { Text("Disks") } footer: {
-                HStack { Spacer(); Button("Add Images\u{2026}") { addImages() } }
-            }
-            Section("How They Belong Together") {
-                Picker("Settings", selection: $raid.mode) {
-                    Text("Find out from the disks").tag(RaidModel.Mode.automatic)
-                    Text("Enter by hand").tag(RaidModel.Mode.manual)
+                Section("How They Belong Together") {
+                    Picker("Settings", selection: $raid.mode) {
+                        Text("Find out from the disks").tag(RaidModel.Mode.automatic)
+                        Text("Enter by hand").tag(RaidModel.Mode.manual)
+                    }
+                    if raid.mode == .automatic { automatic } else { manual(raid.names(model.disks)) }
                 }
-                if raid.mode == .automatic { automatic } else { manual(raid.names(model.disks)) }
             }
+            .formStyle(.grouped)
+            .onChange(of: raid.checked) { if raid.checked { withAnimation { view.scrollTo("found", anchor: .top) } } }
         }
-        .formStyle(.grouped)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()
                 HStack {
-                    Text("A quick scan reads file system records only, a good test of the settings.").font(.callout).foregroundStyle(.secondary)
+                    if raid.mode == .automatic {
+                        Button("Check") {
+                            Task { do { try await raid.check(model.disks) } catch is CancellationError {} catch { model.error = error.localizedDescription } }
+                        }.disabled(raid.count < 2 || raid.step != nil).help("Find out how the disks belong together")
+                    }
                     Spacer(minLength: 20)
-                    Button("Quick Scan") { scan(quick: true) }
-                    Button("Deep Scan") { scan(quick: false) }.buttonStyle(.borderedProminent)
+                    Group {
+                        Button("Quick Scan") { scan(quick: true) }.help("Reads file system records only. A good test that the settings are right.")
+                        Button("Deep Scan") { scan(quick: false) }.buttonStyle(.borderedProminent).help("Finds deleted files by name and by content in the assembled volume.")
+                    }.disabled(!raid.ready || raid.step != nil)
                 }
-                .disabled(!raid.ready || raid.step != nil)
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }.background(.bar)
         }
@@ -162,13 +170,7 @@ struct RaidView: View {
                 Button("Stop") { raid.stop() }
             }
         } else {
-            HStack {
-                Text("Linux, Synology, QNAP and LVM arrays describe themselves. For others, xdisk compares the contents.").foregroundStyle(.secondary)
-                Spacer(minLength: 20)
-                Button("Check") {
-                    Task { do { try await raid.check(model.disks) } catch is CancellationError {} catch { model.error = error.localizedDescription } }
-                }.disabled(raid.count < 2)
-            }
+            Text("Linux, Synology, QNAP and LVM arrays describe themselves. For others, xdisk compares the contents.").foregroundStyle(.secondary).id("found")
         }
         if raid.checked {
             ForEach(raid.volumes, id: \.self) { v in LabeledContent(v.title, value: v.size.formatted(.byteCount(style: .file))) }

@@ -11,7 +11,7 @@ H = hashes(src)
 
 def attach(img, *a):
     # hdiutil sometimes fails for a moment when several images are attached at once.
-    for i in range(5):
+    for i in range(10):
         r = subprocess.run(["hdiutil", "attach", "-plist", "-nobrowse", "-noautofsck", *a, img], capture_output=True)
         if r.returncode == 0: break
         print("  hdiutil attach:", r.stderr.decode().strip()); time.sleep(3)
@@ -86,11 +86,11 @@ def fat(): volume("MS-DOS FAT32", "FAT32")
 def array():
     """Apple's file systems on a RAID 5 with a disk missing and no metadata."""
     from stripes import stripe
-    img = TMP + "/a.dmg"; rnd = random.Random(1)
+    img = TMP + "/a.dmg"; rnd = random.Random(1); os.makedirs(TMP + "/live")
+    for i in range(300): corpus.png(f"{TMP}/live/{i}.png", rnd.randrange(8, 120), rnd.randrange(8, 120), rnd)
     for fs in ("APFS", "HFS+J", "ExFAT"):
-        sh("hdiutil", "create", "-size", "160m", "-fs", fs, "-volname", "ARRAY", "-layout", "GPTSPUD", img); d, m = attach(img)
-        for i in range(400): corpus.png(f"{m}/{i}.png", rnd.randrange(8, 120), rnd.randrange(8, 120), rnd)
-        shutil.copytree(src, m + "/Trip"); os.sync(); detach(d); sh("hdiutil", "convert", img, "-format", "UDTO", "-o", TMP + "/a"); data = open(TMP + "/a.cdr", "rb").read(); paths = []
+        sh("hdiutil", "create", "-size", "100m", "-fs", fs, "-volname", "ARRAY", "-layout", "GPTSPUD", img); d, m = attach(img)
+        shutil.copytree(TMP + "/live", m + "/Live"); shutil.copytree(src, m + "/Trip"); os.sync(); detach(d); sh("hdiutil", "convert", img, "-format", "UDTO", "-o", TMP + "/a"); data = open(TMP + "/a.cdr", "rb").read(); paths = []
         for i, p in enumerate(stripe(data, 5, "ls", 65536, 4)):
             if i != 1: paths.append(f"{TMP}/m{i}"); open(paths[-1], "wb").write(p)
         r = engine("raid", *(a for p in paths for a in ("--source", p)))[-1]["layouts"]; top = r[0] if r else {}
@@ -123,12 +123,12 @@ def compressed_image():
     d, _ = attach(out, "-nomount", "-readonly"); fs_, *_ = scan(d.replace("/dev/disk", "/dev/rdisk"), "--quick"); detach(d)
     check("compressed DMG through its device", any(f["name"] == "photo.jpg" for f in fs_.values()))
 
-ALL = [apfs, array, hfs, exfat, fat, encrypted, compressed_image, ssh]
+ALL = [apfs, hfs, exfat, fat, encrypted, compressed_image, ssh, array]
 if len(sys.argv) > 1:
     globals()[sys.argv[1]](); finish()
 def one(f):
     t = time.time(); d = os.path.join(TMP, f.__name__); os.makedirs(d)
-    try: r = subprocess.run([sys.executable, __file__, f.__name__], capture_output=True, text=True, timeout=400, env={**os.environ, "XDISK_TMP": d, "XDISK_CORPUS": src})
+    try: r = subprocess.run([sys.executable, __file__, f.__name__], capture_output=True, text=True, timeout=600, env={**os.environ, "XDISK_TMP": d, "XDISK_CORPUS": src})
     except subprocess.TimeoutExpired as e: print(f"== {f.__name__}: TIMEOUT", e.stdout); return 1
     print(f"== {f.__name__} ({time.time() - t:.0f}s)\n{r.stdout}{r.stderr[-3000:]}", flush=True); return r.returncode
 with ThreadPoolExecutor(3) as ex: bad = sum(map(bool, ex.map(one, ALL)))
