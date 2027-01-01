@@ -579,6 +579,7 @@ impl<'a> Scan<'a> {
         same.values_mut().for_each(Ranges::seal);
         let old: Vec<u64> = self.files.iter().filter(|f| f.state == State::Carved && !self.dropped.contains(&f.id) && f.start().is_some_and(|s| area.end_of(s).is_some() || same.get(f.ext.as_str()).is_some_and(|r| r.end_of(s).is_some()))).map(|f| f.id).collect();
         if !old.is_empty() {
+            self.flush();
             self.say(json!({"t":"drop","ids":old}));
             self.dropped.extend(old);
         }
