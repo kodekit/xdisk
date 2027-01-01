@@ -7,9 +7,11 @@ cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)
 export MACOSX_DEPLOYMENT_TARGET=14.0
 rustup target add x86_64-apple-darwin aarch64-apple-darwin
-# Each architecture builds on its own, then lipo joins them.
-for a in x86_64 aarch64; do cargo build --release --locked --manifest-path engine/Cargo.toml --target $a-apple-darwin; done
-for a in x86_64 arm64; do swift build -c release --package-path app --triple $a-apple-macosx14.0 --scratch-path app/.build/$a; done
+# Build both architectures of both programs side by side, then join them.
+pids=()
+cargo build --release --locked --manifest-path engine/Cargo.toml --target x86_64-apple-darwin --target aarch64-apple-darwin & pids+=($!)
+for a in x86_64 arm64; do swift build -c release --package-path app --triple $a-apple-macosx14.0 --scratch-path app/.build/$a & pids+=($!); done
+for p in "${pids[@]}"; do wait "$p"; done
 APP=dist/xdisk.app
 rm -rf "$APP" dist/*.dmg
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

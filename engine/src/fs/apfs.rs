@@ -210,20 +210,20 @@ impl Ctx {
         (0..self.vols.len()).max_by_key(|&i| ids.iter().filter(|(p, _)| *p > 2 && self.vols[i].dirs.contains_key(p)).count()).unwrap_or(0)
     }
 
-    pub fn finish(&mut self) -> Vec<FileRec> {
+    pub fn finish(&self) -> Vec<FileRec> {
         let mut out = Vec::new();
         let geo = (self.base, self.bs, self.size);
-        for v in &mut self.vols {
+        for v in &self.vols {
             let lost = v.born == u64::MAX;
             for old in 0..2 {
-                let t = std::mem::take(&mut v.stale[old]);
+                let t = &v.stale[old];
                 let und = &v.undated;
                 let dirs: HashMap<u64, (u64, String)> = t
                     .inodes
                     .iter()
                     .filter_map(|(id, l)| {
                         let i = l.iter().filter(|i| i.mode & 0xF000 == 0x4000).max_by_key(|i| i.xid)?;
-                        Some((*id, (i.parent, name_of(*id, i, &[&t, und]))))
+                        Some((*id, (i.parent, name_of(*id, i, &[t, und]))))
                     })
                     .collect();
                 let live = HashMap::new();
@@ -237,7 +237,7 @@ impl Ctx {
                     let st = if old == 1 || lost { State::Lost } else { State::Deleted };
                     let mut all: Vec<Ext> = t.exts.get(&i.data).into_iter().chain(und.exts.get(&i.data)).flatten().copied().collect();
                     let ex = layout(&mut all, i, geo);
-                    out.push(file(i, name_of(*id, i, &[&t, und]), path(i.parent, &[base_dirs, &dirs]), st, &v.title, ex));
+                    out.push(file(i, name_of(*id, i, &[t, und]), path(i.parent, &[base_dirs, &dirs]), st, &v.title, ex));
                 }
             }
         }
@@ -347,6 +347,37 @@ impl Pool<'_> {
     }
 }
 
+/// Older checkpoints still in the ring often reach trees from before a deletion.
+fn history(pool: &Pool, ctx: &mut Ctx, mut ring: Vec<Vec<u8>>) {
+    ring.sort_by_key(|b| std::cmp::Reverse(le64(b, 16)));
+    let (mut apsb, mut nodes) = (HashSet::new(), HashSet::new());
+    for nx in ring {
+        let top = pool.omap(le64(&nx, 160));
+        for k in 0..(le32(&nx, 180) as usize).min(100) {
+            let Some(&(_, p)) = top.get(&le64(&nx, 184 + k * 8)) else { continue };
+            if !apsb.insert(p) {
+                continue;
+            }
+            let Some(ap) = pool.block(p).filter(|b| has(b, 32, b"APSB") && le64(b, 264) & 1 == 1) else { continue };
+            let omap = pool.omap(le64(&ap, 128));
+            let physical = le32(&ap, 116) & 0x4000_0000 != 0;
+            let mut st = vec![le64(&ap, 136)];
+            while let Some(o) = st.pop() {
+                let Some(p) = (if physical { Some(o) } else { omap.get(&o).map(|x| x.1) }) else { continue };
+                if !nodes.insert(p) {
+                    continue;
+                }
+                let Some(b) = pool.block(p).filter(|b| le32(b, 28) == 0x0E) else { continue };
+                if le16(&b, 32) & 2 != 0 {
+                    ctx.node(pool.base + p * pool.bs as u64, &b);
+                } else {
+                    st.extend(entries(&b).iter().map(|(_, v)| le64(v, 0)));
+                }
+            }
+        }
+    }
+}
+
 /// `sb` is any valid copy of the container superblock.
 pub fn open(src: &Source, base: u64, sb: &[u8]) -> Option<Volume> {
     let bs = le32(sb, 36) as usize;
@@ -358,11 +389,15 @@ pub fn open(src: &Source, base: u64, sb: &[u8]) -> Option<Volume> {
     // Newest valid superblock in the checkpoint ring.
     let (d0, dn) = (le64(sb, 112), (le32(sb, 104) & 0x7fff_ffff).min(1 << 16) as u64);
     let mut best = pool.block(0);
+    let mut ring = Vec::new();
     if d0 >> 63 == 0 {
         for i in 0..dn {
             if let Some(b) = pool.block(d0 + i) {
-                if has(&b, 32, b"NXSB") && best.as_ref().is_none_or(|x| le64(x, 16) < le64(&b, 16)) {
-                    best = Some(b);
+                if has(&b, 32, b"NXSB") {
+                    if best.as_ref().is_none_or(|x| le64(x, 16) < le64(&b, 16)) {
+                        best = Some(b.clone());
+                    }
+                    ring.push(b);
                 }
             }
         }
@@ -432,6 +467,10 @@ pub fn open(src: &Source, base: u64, sb: &[u8]) -> Option<Volume> {
         ctx.vols.push(Vol { title, born: le64(&ap, 304), live: t.inodes.keys().copied().collect(), dirs, stale: Default::default(), undated: Tables::default() });
     }
     out.alloc.seal();
+    if !ctx.vols.is_empty() {
+        history(&pool, &mut ctx, ring);
+        files.extend(ctx.finish());
+    }
     out.label = labels.join(", ");
     out.files = files;
     out.deep = Deep::Apfs(Box::new(ctx));

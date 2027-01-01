@@ -28,7 +28,10 @@ final class ScanModel: Identifiable {
     let isSnapshot: Bool
     private(set) var phase = Phase.scanning
     private(set) var step = "Starting"
-    private(set) var done: Int64 = 0, total: Int64 = 0, rate: Int64 = 0, bad: Int64 = 0
+    private(set) var done: Int64 = 0
+    private(set) var total: Int64 = 0
+    private(set) var rate: Int64 = 0
+    private(set) var bad: Int64 = 0
     private(set) var checked = 0
     private(set) var complete = false
     private(set) var notes: [String] = []

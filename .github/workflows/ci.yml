@@ -15,21 +15,34 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y mtools ntfs-3g dosfstools ffmpeg p7zip-full
       - run: cd engine && cargo test --locked && cargo build --release --locked
       - run: sudo python3 tests/linux.py
-  macos:
+  engine-macos:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-26-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
+    env: {KEEP: kept}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked --manifest-path engine/Cargo.toml
+      - run: mkdir kept; python3 tests/corpus.py kept/corpus; python3 tests/macos.py
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "failed-images-${{ matrix.os }}", path: kept}
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: sw_vers; uname -m; app/build.sh
-      # Tests run the engine exactly as shipped inside the app.
-      - env: {KEEP: kept}
-        run: mkdir kept; python3 tests/corpus.py kept/corpus; XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py
-      - if: success() || failure()
-        run: tests/gui.sh shots
+      - name: Check the engine exactly as shipped
+        run: XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py compressed_image
+      - run: tests/gui.sh shots
       - if: success() || failure()
         uses: actions/upload-artifact@v4
         with:
@@ -37,4 +50,3 @@ jobs:
           path: |
             dist/*.dmg
             shots
-            kept

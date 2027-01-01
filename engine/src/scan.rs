@@ -512,6 +512,22 @@ impl<'a> Scan<'a> {
         } else if !leaves.is_empty() {
             self.note("Traces of an old APFS volume were found, but not enough to place its files.".into());
         }
+        // The quick pass saw less history. Where the full picture replaced one of its
+        // entries, retire the old one.
+        let key = |f: &FileRec| (f.path.clone(), f.name.clone(), f.size, f.start());
+        let keys: HashSet<_> = out.iter().map(key).collect();
+        let names: HashSet<_> = out.iter().map(|f| (&f.fs, &f.path, &f.name)).collect();
+        let old: Vec<u64> = self
+            .files
+            .iter()
+            .filter(|f| matches!(f.state, State::Deleted | State::Lost) && names.contains(&(&f.fs, &f.path, &f.name)) && !keys.contains(&key(f)))
+            .map(|f| f.id)
+            .collect();
+        if !old.is_empty() {
+            self.flush();
+            self.say(json!({"t":"drop","ids":old}));
+            self.dropped.extend(old);
+        }
         for f in out {
             self.add(f);
         }

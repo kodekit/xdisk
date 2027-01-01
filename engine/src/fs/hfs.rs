@@ -177,13 +177,19 @@ impl Ctx {
         let mut dirs: [HashMap<u32, (u32, String)>; 2] = Default::default();
         // Newest useful version of each file, separately for data predating the format.
         let mut best: HashMap<(u32, u32, bool), &Cat> = HashMap::new();
+        // Files deleted while open are first renamed tempNNN in a private folder.
+        // That copy is only a fallback for the record under the real name.
+        let parked = |c: &Cat| c.name.strip_prefix("temp").is_some_and(|n| n.parse() == Ok(c.id));
         for c in &stale {
             let old = c.changed < self.born;
             if c.folder {
-                dirs[old as usize].insert(c.id, (c.parent, c.name.clone()));
+                let d = &mut dirs[old as usize];
+                if !parked(c) || !d.contains_key(&c.id) {
+                    d.insert(c.id, (c.parent, c.name.clone()));
+                }
                 continue;
             }
-            let rank = |c: &Cat| (c.size > 0, c.modified, c.changed, c.size);
+            let rank = |c: &Cat| (!parked(c), c.size > 0, c.modified, c.changed, c.size);
             best.entry((c.id, c.created, old)).and_modify(|b| if rank(c) > rank(b) { *b = c }).or_insert(c);
         }
         let over = std::mem::take(&mut self.over);
