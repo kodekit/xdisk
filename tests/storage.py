@@ -55,8 +55,9 @@ def stale():
     use(dev); sh("mdadm", "--stop", dev); done(imgs, devs)
     compare("RAID 5 with an out-of-date disk present", H, imgs, "--quick")
 
-def vg(n, mb): 
-    imgs, devs = loops(n, mb); name = f"xd{os.getpid()}"
+count = 0
+def vg(n, mb):
+    imgs, devs = loops(n, mb); global count; count += 1; name = f"xd{os.getpid()}x{count}"
     sh("vgcreate", name, *devs); return imgs, devs, name
 def lv(title, *create, n=2, mb=250, lose=(), before=None, after=None, lvname="data", **k):
     imgs, devs, name = vg(n, mb); dev = f"/dev/{name}/{lvname}"
@@ -77,7 +78,7 @@ def lvraid():
     lv("LVM RAID 6", "-L", "300M", "--type", "raid6", "-i", "3", "-n", "data", "VG", n=5, lose=(1, 2))
     lv("LVM RAID 10", "-L", "300M", "--type", "raid10", "-i", "2", "-n", "data", "VG", n=4, lose=(3,))
 def thin(): lv("LVM thin volume", ("-L", "400M", "-T", "VG/pool"), ("-V", "300M", "-T", "VG/pool", "-n", "data"))
-def removed(): lv("LVM volume removed", "-L", "300M", "-n", "data", "VG", after=("lvremove", "-y", "VG/data"))
+def removed(): lv("LVM volume removed", "-L", "300M", "-n", "data", "VG", after=("lvremove", "-y", "--config", "devices{issue_discards=0}", "VG/data"))
 
 def shr():
     """The way Synology stacks it: partitions, RAID 5 on them, LVM on top, Btrfs or ext4."""

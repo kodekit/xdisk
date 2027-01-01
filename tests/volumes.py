@@ -70,4 +70,45 @@ def fuzzed(kind, seed, build):
 def ext_fuzz0(): fuzzed("ext4", 0, lambda i: sh("mkfs.ext4", "-q", "-F", i))
 def ext_fuzz1(): fuzzed("ext3", 1, lambda i: sh("mkfs.ext3", "-q", "-F", i))
 
-main([ntfs_compressed, damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)
+def btrfs(*opt, mk=()):
+    img = raw(TMP + "/v.img", 400); sh("mkfs.btrfs", "-q", "-f", *mk, img); volume(" ".join(("btrfs",) + mk + opt), img, *opt)
+def btrfs_zstd(): btrfs("-o", "compress-force=zstd")
+def btrfs_lzo(): btrfs("-o", "compress-force=lzo")
+def btrfs_zlib(): btrfs("-o", "compress-force=zlib")
+def btrfs_multi():
+    # several disks under one volume; every redundant profile must also live without one
+    for prof, n, lose in (("single", 2, 0), ("raid0", 3, 0), ("raid1", 2, 1), ("raid10", 4, 1), ("raid1c3", 3, 2), ("raid5", 3, 0), ("raid6", 4, 0)):
+        imgs = [raw(f"{TMP}/m{i}.img", 300) for i in range(n)]
+        sh("mkfs.btrfs", "-q", "-f", "-d", prof, "-m", "raid1" if prof in ("single", "raid5", "raid6", "raid0") else prof, *imgs)
+        devs = [sh("losetup", "-f", "--show", i).strip() for i in imgs]
+        try:
+            opt = ("-o", "device=" + ",device=".join(devs))
+            with mounted(devs[0], *opt) as m: fill(m)
+            with mounted(devs[0], *opt) as m: drop(m)
+        finally: sh("sync"); [sh("losetup", "-d", d) for d in devs]
+        imgs = imgs[lose:][::-1]
+        fs_, *_ = compare(f"btrfs {prof} on {n} disks" + (f" without {lose}" if lose else ""), H, imgs, "--quick")
+        check(f"btrfs {prof}: one volume", sum(f["state"] == "existing" for f in fs_.values()) == 6)
+        for i in imgs: os.remove(i)
+
+def btrfs_subvolumes():
+    img = raw(TMP + "/v.img", 400); sh("mkfs.btrfs", "-q", "-f", img)
+    with mounted(img) as m:
+        sh("btrfs", "subvolume", "create", m + "/share"); fill(m + "/share"); sh("sync", "-f", m)
+        sh("btrfs", "subvolume", "snapshot", "-r", m + "/share", m + "/snap"); sh("btrfs", "subvolume", "create", m + "/old"); fill(m + "/old"); sh("sync", "-f", m)
+    with mounted(img) as m: drop(m + "/share"); sh("btrfs", "subvolume", "delete", "-c", m + "/old")
+    fs_, *_ = compare("btrfs files from a deleted subvolume", H, img, "--quick")
+    paths = {f["path"] for f in fs_.values()}
+    check("btrfs subvolume paths", {"share", "snap/gone/deep", "old/gone/deep"} <= paths, paths)
+    compare("btrfs files still in a snapshot", H, img, "--quick", states=("existing",))
+
+def btrfs_damaged():
+    img = raw(TMP + "/v.img", 400); sh("mkfs.btrfs", "-q", "-f", img)
+    with mounted(img) as m: fill(m)
+    with mounted(img) as m: drop(m)
+    with open(img, "r+b") as f: f.write(bytes(1 << 20))
+    compare("btrfs without its first superblock", H, img)
+
+def btrfs_fuzz(): fuzzed("btrfs", 2, lambda i: sh("mkfs.btrfs", "-q", "-f", i))
+
+main([btrfs, btrfs_multi, btrfs_subvolumes, btrfs_damaged, btrfs_zstd, btrfs_lzo, btrfs_zlib, btrfs_fuzz, ntfs_compressed, damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)

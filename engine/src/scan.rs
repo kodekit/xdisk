@@ -69,10 +69,10 @@ pub fn fingerprint(s: &Source) -> String {
 }
 
 /// One piece of the source, seen as a disk of its own.
-struct View<'a> {
-    src: &'a Source,
-    at: u64,
-    len: u64,
+pub struct View<'a> {
+    pub src: &'a Source,
+    pub at: u64,
+    pub len: u64,
 }
 impl Rd for View<'_> {
     fn len(&self) -> u64 {
@@ -460,6 +460,9 @@ impl<'a> Scan<'a> {
             }
             bases = vec![apfs::base_of(self.src, abs, &b)];
             (5, Some(b))
+        } else if has(s, 64, b"_BHRfS_M") {
+            bases = vec![abs.checked_sub(le64(s, 48))];
+            (7, None)
         } else if ext::is_super(s) {
             bases = vec![ext::base_of(s, abs)];
             if bases[0].is_none_or(|b| self.vols.iter().any(|v| v.base == b && v.kind.starts_with("ext"))) {

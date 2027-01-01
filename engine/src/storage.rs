@@ -349,19 +349,21 @@ fn md(nodes: &mut Vec<Node>, regions: &[Region], seen: &mut HashSet<[u8; 16]>, n
             continue;
         }
         let mut text = format!("{what}: {} of {} disks", g.disks - gone.len(), g.disks);
-        if gone.len() > g.spare() {
-            text += &format!(". Disk {} is missing and there is no redundancy left to replace it. Files will have gaps; add the missing disk if you can.", list(&gone));
-        } else if !gone.is_empty() {
-            text += &format!(". Disk {} is missing and is calculated from the others.", list(&gone));
-        }
+        let mut old = String::new();
         if !used_stale.is_empty() {
-            text += &format!(" Disk {} dropped out earlier and holds older data.", list(&used_stale));
+            old = format!(" Disk {} dropped out earlier and holds older data.", list(&used_stale));
         }
         let take = |f: &dyn Fn(&Member) -> u64| slot.iter().map(|s| s.map_or(0, f)).collect::<Vec<_>>();
         let sizes = take(&|m| m.len);
         let members = slot.iter().map(|s| s.map(|m| Map::slice(&nodes[regions[m.region].node].dev, regions[m.region].off + m.off, m.len))).collect();
         if let Some(r) = Raid::new(g, members, sizes, total) {
-            notes.push(text);
+            let (word, it) = if gone.len() > 1 { ("Disks", "are") } else { ("Disk", "is") };
+            if !r.whole() {
+                text += &format!(". {word} {} {it} missing and the rest cannot make up for that. Files will have gaps; add the missing disk if you can.", list(&gone));
+            } else if !gone.is_empty() {
+                text += &format!(". {word} {} {it} missing; the contents are worked out from the others.", list(&gone));
+            }
+            notes.push(text + &old);
             nodes.push(Node { dev: Arc::new(r), title: format!("{} {name}", level_name(&g)), used: Ranges::default(), made: true });
         }
     }

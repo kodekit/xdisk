@@ -3,7 +3,10 @@ ENGINE = os.environ.get("XDISK_ENGINE") or os.path.join(os.path.dirname(__file__
 TMP = os.environ.get("XDISK_TMP") or tempfile.mkdtemp(prefix="xdisk-test-")
 
 def md5(p): return hashlib.md5(open(p, "rb").read()).hexdigest()
-def sh(*a, **k): return subprocess.run(a, check=True, capture_output=True, text=True, **k).stdout
+def sh(*a, **k):
+    r = subprocess.run(a, capture_output=True, text=True, **k)
+    if r.returncode: print(" ".join(a), r.stdout, r.stderr, flush=True)
+    r.check_returncode(); return r.stdout
 def hashes(d):
     return {os.path.relpath(os.path.join(r, f), d): md5(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs}
 

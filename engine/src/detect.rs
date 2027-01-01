@@ -422,6 +422,16 @@ pub fn run(disks: &[Disk], say: &dyn Fn(&str)) -> Vec<Found> {
     if !(2..=12).contains(&n) {
         return vec![];
     }
+    // Disks that each hold a complete volume of their own are no array, unless they are
+    // copies of each other.
+    let own = disks.iter().filter(|d| {
+        let mut at = vec![0];
+        at.extend(crate::storage::partitions(&***d).iter().map(|p| p.start));
+        at.iter().any(|b| fs::claimed(&***d, *b).is_some_and(|n| n > 0 && b + n <= d.len()))
+    }).count();
+    if own >= 2 && !redundancy(disks, 0).all_same {
+        return vec![];
+    }
     say("Sampling the disks");
     let mut all: Vec<Vote> = vec![];
     let samples: Vec<_> = std::thread::scope(|s| disks.iter().map(|d| s.spawn(move || sample(d))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap_or_default()).collect());

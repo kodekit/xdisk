@@ -2,6 +2,7 @@
 //! byte ranges currently in use.
 
 pub mod apfs;
+pub mod btrfs;
 pub mod exfat;
 pub mod ext;
 pub mod fat;
@@ -62,6 +63,30 @@ pub fn contents(src: &Source, f: &FileRec) -> Option<bool> {
         h => Some(h.is_some_and(|h| h.complete)),
     }
 }
+/// Size that the volume starting at `base` claims to have, from its header alone.
+pub fn claimed(src: &dyn crate::source::Rd, base: u64) -> Option<u64> {
+    let b = src.get(base, 4096);
+    let s = src.get(base + 65536, 4096);
+    if btrfs::is_super(&s) {
+        Some(le64(&s, 209))
+    } else if has(&b, 3, b"NTFS    ") {
+        le64(&b, 40).checked_mul(le16(&b, 11) as u64)
+    } else if has(&b, 3, b"EXFAT   ") {
+        le64(&b, 72).checked_shl(u8at(&b, 108) as u32)
+    } else if has(&b, 32, b"NXSB") {
+        le64(&b, 40).checked_mul(le32(&b, 36) as u64)
+    } else if b.starts_with(b"XFSB") {
+        be64(&b, 8).checked_mul(be32(&b, 4) as u64)
+    } else if has(&b, 1024, b"H+") || has(&b, 1024, b"HX") {
+        Some(be32(&b, 1064) as u64 * be32(&b, 1068) as u64)
+    } else if ext::is_super(slice(&b, 1024, 1024)) {
+        Some(le32(&b, 1028) as u64 * (1024u64 << le32(&b, 1048)))
+    } else if has(&b, 510, b"\x55\xAA") && (has(&b, 82, b"FAT32") || has(&b, 54, b"FAT1")) {
+        Some((le32(&b, 32) as u64).max(le16(&b, 19) as u64) * le16(&b, 11) as u64)
+    } else {
+        None
+    }
+}
 /// Is this the beginning of a volume?
 pub fn known(b: &[u8]) -> bool {
     has(b, 3, b"EXFAT   ") || has(b, 3, b"NTFS    ") || has(b, 32, b"NXSB") || has(b, 1024, b"H+") || has(b, 1024, b"HX") || b.starts_with(b"XFSB") || ext::is_super(slice(b, 1024, 1024))
@@ -85,6 +110,8 @@ pub fn open_with(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
         hfs::open(src, base, &b[1024..])
     } else if ext::is_super(slice(b, 1024, 1024)) {
         ext::open(src, base, &b[1024..2048])
+    } else if btrfs::is_super(b) || btrfs::is_super(&src.get(base + 65536, 4096)) {
+        btrfs::open(src, base)
     } else if has(b, 510, b"\x55\xAA") {
         fat::open(src, base, b)
     } else {

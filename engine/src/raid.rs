@@ -494,6 +494,14 @@ impl Rd for Raid {
     }
 }
 impl Raid {
+    /// Is there a source for every byte, going by which members are present?
+    pub fn whole(&self) -> bool {
+        let gone = self.members.iter().filter(|m| m.is_none()).count();
+        match self.g.level {
+            10 => (0..self.g.disks as u64).all(|c| self.ten(c).iter().any(|m| self.members[m.0].is_some())),
+            _ => gone <= self.g.spare(),
+        }
+    }
     /// Where the copies of data chunk `c` of a RAID 10 live: (member, chunk row).
     fn ten(&self, c: u64) -> Vec<(usize, u64)> {
         let (near, far, offset) = ((self.g.layout & 255) as u64, (self.g.layout >> 8 & 255) as u64, self.g.layout >> 16 & 1 == 1);
