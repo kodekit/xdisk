@@ -9,11 +9,23 @@ hdiutil detach -quiet "$M"; M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o
 shot() { screencapture -x "$OUT/$1.png"; }
 ui() { osascript -e "tell application \"System Events\" to tell process \"xdisk\"" -e "$1" -e "end tell"; }
 APP=dist/xdisk.app/Contents/MacOS/xdisk
-"$APP" & P=$!; sleep 8; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; shot 1-welcome
-ui 'get entire contents of window 1' > "$OUT/ax-welcome.txt" 2>&1
-ui 'select row 2 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1'; sleep 2; shot 2-disk
+"$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; shot 1-welcome
+ui 'set frontmost to true'
+ui 'select row 3 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1'; sleep 2; shot 2-disk
 kill $P; sleep 1
-"$APP" --scan "$T/card.dmg" & P=$!; sleep 12; ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; sleep 1; shot 3-results
-ui 'get entire contents of window 1' > "$OUT/ax-results.txt" 2>&1
+"$APP" --scan "$T/card.dmg" & P=$!; sleep 9
+ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; sleep 1
+ui 'click at {390, 451}'; sleep 4; shot 3-results
+# Recover everything through the real dialogs, then compare with the originals.
+ui 'click at {328, 718}'; sleep 1; ui 'click at {1145, 718}'; sleep 3
+mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; ui 'key code 36'; sleep 2; shot 4-choose; ui 'key code 36'; sleep 6; shot 5-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
-kill $P; ls ~/Library/Application\ Support/xdisk/Sessions
+osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'; sleep 2; shot 6-dark
+kill $P
+python3 - "$T" <<'PY'
+import sys; sys.path.insert(0, "tests")
+from common import hashes, still_on_disk
+t = sys.argv[1]; H = hashes(t + "/corpus"); want = still_on_disk(H, t + "/corpus", t + "/card.dmg"); got = set(hashes(t + "/back").values())
+miss = [n for n, h in want.items() if h not in got]
+print(f"GUI recovery: {len(want) - len(miss)}/{len(want)} byte-exact", miss); sys.exit(bool(miss))
+PY

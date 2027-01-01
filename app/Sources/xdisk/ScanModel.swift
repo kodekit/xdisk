@@ -69,7 +69,7 @@ final class ScanModel: Identifiable {
         session = (snapshot ? FileManager.default.temporaryDirectory : Sessions.folder).appendingPathComponent("\(f.string(from: .now)).xdisksession")
     }
     init(saved: SavedSession) {
-        (title, detail, isSnapshot, session, head) = (saved.title, saved.head.source, false, saved.url, saved.head)
+        (title, detail, isSnapshot, session, head) = (saved.title, "Scanned \(saved.date.formatted(date: .abbreviated, time: .shortened))", false, saved.url, saved.head)
     }
     deinit {
         engine?.stop()

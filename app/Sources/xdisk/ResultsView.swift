@@ -8,8 +8,12 @@ struct ChanceBadge: View {
     let chance: FileItem.Chance
     var body: some View {
         // Shape and text carry the meaning; colour only reinforces it.
-        Label(chance.label, systemImage: chance == .high ? "checkmark.circle.fill" : chance == .medium ? "circle.bottomhalf.filled" : chance == .low ? "exclamationmark.triangle" : "xmark.circle")
-            .foregroundStyle(chance == .high ? .green : chance == .medium ? .yellow : chance == .low ? .orange : .secondary)
+        Label {
+            Text(chance.label)
+        } icon: {
+            Image(systemName: chance == .high ? "checkmark.circle.fill" : chance == .medium ? "circle.bottomhalf.filled" : chance == .low ? "exclamationmark.triangle" : "xmark.circle")
+                .foregroundStyle(chance == .high ? .green : chance == .medium ? .yellow : chance == .low ? .orange : .secondary)
+        }
     }
 }
 
@@ -25,9 +29,10 @@ struct ResultsView: View {
             Divider()
             filters
             Divider()
-            HSplitView {
-                table.frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
-                inspector.frame(minWidth: 240, idealWidth: 300, maxWidth: 420, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                table.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                inspector.frame(width: 290).frame(maxHeight: .infinity)
             }
             Divider()
             footer
@@ -113,11 +118,11 @@ struct ResultsView: View {
             }.width(20)
             TableColumn("Name", value: \.name) { f in
                 Label(f.name, systemImage: (Category(rawValue: f.cat) ?? .other).symbol).lineLimit(1).truncationMode(.middle).help(f.name)
-            }.width(min: 140, ideal: 230)
-            TableColumn("Chance", value: \.chance) { f in ChanceBadge(chance: f.chance).help(f.why) }.width(72)
+            }.width(min: 130, ideal: 180)
+            TableColumn("Chance", value: \.chance) { f in ChanceBadge(chance: f.chance).help(f.why) }.width(64)
             TableColumn("Size", value: \.size) { f in Text(f.size.formatted(.byteCount(style: .file))).monospacedDigit() }.width(72)
-            TableColumn("Modified", value: \.sortDate) { f in Text(f.date?.formatted(date: .numeric, time: .shortened) ?? "\u{2013}").monospacedDigit() }.width(min: 90, ideal: 120)
-            TableColumn("Folder", value: \.path) { f in Text(f.path.isEmpty ? "/" : f.path).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary).help(f.path) }.width(min: 80, ideal: 160)
+            TableColumn("Modified", value: \.sortDate) { f in Text(f.date?.formatted(date: .numeric, time: .shortened) ?? "\u{2013}").monospacedDigit() }.width(min: 130, ideal: 130)
+            TableColumn("Folder", value: \.path) { f in Text(f.path.isEmpty ? "/" : f.path).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary).help(f.path) }.width(min: 60, ideal: 110)
         }
         .overlay {
             if scan.shown.isEmpty && !scan.busy {

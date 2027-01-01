@@ -41,14 +41,18 @@ struct Disk: Identifiable, Hashable {
                 }
             }
             if parts.isEmpty, let m = e["MountPoint"] as? String { parts = [part(e, kind: "", mount: m)] }
+            // Xcode keeps its simulator systems in attached images; they only add noise.
+            if parts.contains(where: { $0.mount?.hasPrefix("/Library/Developer/CoreSimulator") == true }) { continue }
+            let image = i["BusProtocol"] as? String == "Disk Image"
+            let media = (i["MediaName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Disk"
             disks.append(Disk(
                 id: id,
-                name: (i["MediaName"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Disk",
+                name: image ? parts.first?.name ?? media : media,
                 bus: i["BusProtocol"] as? String ?? "",
                 size: (e["Size"] as? NSNumber)?.int64Value ?? 0,
                 isInternal: i["Internal"] as? Bool ?? false,
                 isSSD: i["SolidState"] as? Bool ?? false,
-                isImage: i["BusProtocol"] as? String == "Disk Image",
+                isImage: image,
                 smart: i["SMARTStatus"] as? String ?? "Not Supported",
                 parts: parts))
         }
@@ -104,7 +108,7 @@ final class ScanSource {
                 }
             }
         }
-        return ScanSource(title: url.lastPathComponent, detail: url.path, args: ["--source", url.path])
+        return ScanSource(title: url.lastPathComponent, detail: "Disk image", args: ["--source", url.path])
     }
 }
 

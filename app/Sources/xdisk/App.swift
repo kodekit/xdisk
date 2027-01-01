@@ -69,7 +69,7 @@ struct XdiskApp: App {
         Window("xdisk", id: "main") {
             MainView()
                 .environment(model)
-                .frame(minWidth: 940, minHeight: 560)
+                .frame(minWidth: 1060, minHeight: 560)
                 .task {
                     await model.reload()
                     // `xdisk --scan image.dmg` starts a scan straight away.
@@ -102,16 +102,9 @@ struct MainView: View {
         @Bindable var model = model
         NavigationSplitView {
             List(selection: selection) {
-                Section("Disks") {
-                    ForEach(model.disks) { d in
-                        Label {
-                            VStack(alignment: .leading) {
-                                Text(d.name).lineLimit(1)
-                                Text(d.size.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
-                            }
-                        } icon: { Image(systemName: d.symbol) }
-                        .tag(Page.disk(d))
-                    }
+                Section("Disks") { rows(model.disks.filter { !$0.isImage }) }
+                if model.disks.contains(where: \.isImage) {
+                    Section("Attached Images") { rows(model.disks.filter(\.isImage)) }
                 }
                 Section("This Mac") {
                     Label("Snapshots", systemImage: "clock.arrow.circlepath").tag(Page.snapshots)
@@ -165,6 +158,18 @@ struct MainView: View {
             Button("Stop Scan") { let p = leaving; leaving = nil; if let p { model.page = p } }
             Button("Keep Scanning", role: .cancel) { leaving = nil }
         } message: { Text("To keep what has been found so far, press Stop in the scan first.") }
+    }
+}
+
+private func rows(_ disks: [Disk]) -> some View {
+    ForEach(disks) { d in
+        Label {
+            VStack(alignment: .leading) {
+                Text(d.name).lineLimit(1)
+                Text(d.size.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
+            }
+        } icon: { Image(systemName: d.symbol) }
+        .tag(Page.disk(d))
     }
 }
 
