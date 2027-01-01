@@ -69,7 +69,7 @@ struct XdiskApp: App {
         Window("xdisk", id: "main") {
             MainView()
                 .environment(model)
-                .frame(minWidth: 1060, minHeight: 560)
+                .frame(minWidth: 980, minHeight: 560)
                 // A paused engine would otherwise outlive the app; a stopped one saves its results.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.scan?.stop()

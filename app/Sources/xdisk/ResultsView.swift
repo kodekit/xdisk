@@ -29,10 +29,12 @@ struct ResultsView: View {
             Divider()
             filters
             Divider()
-            HStack(spacing: 0) {
-                table.frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                inspector.frame(width: 290).frame(maxHeight: .infinity)
+            GeometryReader { g in
+                HStack(spacing: 0) {
+                    table.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Divider()
+                    inspector.frame(width: g.size.width < 860 ? 230 : 290).frame(maxHeight: .infinity)
+                }
             }
             Divider()
             footer
@@ -93,9 +95,16 @@ struct ResultsView: View {
 
     private var filters: some View {
         HStack(spacing: 6) {
-            chip("All", "square.grid.2x2", scan.foundCount, nil)
-            ForEach(Category.allCases) { c in chip(c.title, c.symbol, scan.counts[c] ?? 0, c) }
-            Spacer()
+            // Large counts or a small screen: drop the icons first, then fall back to a menu.
+            ViewThatFits(in: .horizontal) {
+                chips(icons: true)
+                chips(icons: false)
+                Picker("Type", selection: $scan.category) {
+                    Text("All \(scan.foundCount.formatted())").tag(Category?.none)
+                    ForEach(Category.allCases) { c in Text("\(c.title) \((scan.counts[c] ?? 0).formatted())").tag(Category?.some(c)) }
+                }.fixedSize()
+            }
+            Spacer(minLength: 0)
             Menu("Show", systemImage: "line.3.horizontal.decrease") {
                 Toggle("Files that were not deleted (\(scan.existing))", isOn: $scan.showExisting)
                 Toggle("Files with no chance (\(scan.hopeless))", isOn: $scan.showHopeless)
@@ -103,9 +112,18 @@ struct ResultsView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
-    private func chip(_ title: String, _ symbol: String, _ n: Int, _ c: Category?) -> some View {
+    private func chips(icons: Bool) -> some View {
+        HStack(spacing: 6) {
+            chip("All", icons ? "square.grid.2x2" : nil, scan.foundCount, nil)
+            ForEach(Category.allCases) { c in chip(c.title, icons ? c.symbol : nil, scan.counts[c] ?? 0, c) }
+        }
+    }
+    private func chip(_ title: String, _ symbol: String?, _ n: Int, _ c: Category?) -> some View {
         Toggle(isOn: Binding { scan.category == c } set: { if $0 { scan.category = c } }) {
-            Label("\(title) \(n.formatted())", systemImage: symbol).monospacedDigit().lineLimit(1)
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol) }
+                Text("\(title) \(n.formatted())").monospacedDigit().lineLimit(1)
+            }
         }
         .toggleStyle(.button).controlSize(.small).disabled(n == 0 && scan.category != c)
     }

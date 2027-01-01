@@ -18,17 +18,20 @@ function run(a) {
 }
 JS
 }
+# The ARM runner has a 1024-point screen, like a 13-inch MacBook set to larger text.
+SW=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.frame.size.width'); W=$((${SW%.*} < 1220 ? 984 : 1180)); echo "screen $SW, window $W"
 APP=dist/xdisk.app/Contents/MacOS/xdisk
-"$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; shot 1-welcome
+"$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 640}"; shot 1-welcome
 ui 'set frontmost to true'
 ui 'select row 3 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1'; sleep 2; shot 2-disk
 kill $P; sleep 1
 "$APP" --scan "$T/card.dmg" & P=$!; sleep 9
-ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; sleep 1
+ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 640}"; sleep 1
 click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
-click 326 -22; sleep 1; click -58 -22; sleep 3
-mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; ui 'key code 36'; sleep 2; shot 4-choose; ui 'key code 36'; sleep 6; shot 5-recovered
+click 326 -22; sleep 1; click -58 -22; sleep 4; shot 4a-panel
+mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; shot 4b-path; ui 'key code 36'; sleep 2; shot 4c-chosen; ui 'key code 36'; sleep 6; shot 5-recovered
+ui 'get {size, position} of window 1'; ui 'get name of every window'; find ~/Documents ~/Desktop ~/Downloads -maxdepth 2 -name '*ecover*' 2>/dev/null
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'; sleep 2; shot 6-dark
 kill $P
