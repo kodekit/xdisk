@@ -1,5 +1,5 @@
 """Shared by the tests that mount real volumes."""
-import contextlib, os, random, shutil, subprocess, sys
+import contextlib, os, random, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from common import *
 import corpus
@@ -16,7 +16,13 @@ def raw(path, mb):
 def mounted(img, *opt):
     m = TMP + "/mnt"; os.makedirs(m, exist_ok=True); sh("mount", *opt, img, m)
     try: yield m
-    finally: sh("sync", "-f", m); sh("umount", m)
+    finally:
+        sh("sync", "-f", m)
+        for _ in range(20):
+            # Something on the system may look at a fresh volume for a moment.
+            if subprocess.run(["umount", m], capture_output=True).returncode == 0: break
+            time.sleep(.5)
+        else: sh("umount", m)
 
 def fill(m):
     """Live files, a folder that goes completely, and single files that go."""
