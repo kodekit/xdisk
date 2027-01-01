@@ -79,6 +79,8 @@ extension NSSavePanel {
 struct XdiskApp: App {
     @State private var model = AppModel()
     init() {
+        // File names after --raid are ours. AppKit would take them for documents to open, and show no window.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
         // Running outside a signed-in bundle (or from Terminal) still shows a normal app.
         NSApplication.shared.setActivationPolicy(.regular)
     }

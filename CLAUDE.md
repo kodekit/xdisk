@@ -32,6 +32,7 @@ File recovery for macOS (universal: Intel + Apple Silicon; main target Tahoe 26.
 - After a delete, macOS often overwrites the first freed blocks with its own metadata. Tests use `still_on_disk()` as the oracle.
 - Runners `macos-26-intel` and `macos-26` exist; `tmutil localsnapshot` fails there, and authopen needs a person, so snapshots and real-disk permission prompts are only testable on a real Mac.
 - `NSOpenPanel()` fails on the Intel runner image for any program (18 of 18 bare programs: "Advance to configuration phase semaphore timed out" after 60 s). `gui.sh` uses the real panel on ARM and `-RecoverTo FOLDER` on Intel. SwiftUI controls ignore System Events clicks, hence the CGEvent clicks.
+- AppKit takes stray command-line arguments for documents to open and then shows no window (8 of 8 launches on Intel), hence `NSTreatUnknownArgumentsAsOpen`.
 - SwiftUI logs "reentrant operation in its NSTableView delegate" when the sidebar fills at launch; no visible effect seen.
 
 - Current Linux kernels wipe names of deleted ext4 entries and the inode; the journal is the only source of both.
@@ -42,6 +43,8 @@ File recovery for macOS (universal: Intel + Apple Silicon; main target Tahoe 26.
 - LVM and mdadm tests need the CI runner: the development container has no md, dm, cifs or nfs drivers.
 - `smbd` signals its whole process group on exit; start it in its own session or it kills the CI runner.
 - SwiftUI cannot be compiled on Linux. Push and read the `app` jobs.
+- `smbd -F` also quits when its standard input ends.
+- Python's recursive glob follows links and may never end; use `find`.
 - A file in `tests/` must not share a name with a Python module (`types.py` broke everything).
 
 ## Not built, on purpose
