@@ -57,5 +57,6 @@ def unrelated():
     r = [e for e in engine("raid", "--source", a, "--source", b) if e["t"] == "raid"][0]
     check("unrelated disks are not taken for an array", not any(f["sure"] for f in r["layouts"]), r)
     fs_, *_ = compare("unrelated disks scanned side by side", H, [a, b], "--quick")
+    s = TMP + "/n.x"; engine("scan", "--quick", "--source", a, "--source", b, "--raid", "none", "--session", s); e = engine("recover", "--session", s, "--source", b, "--source", a, "--dest", TMP + "/apart")[-1]; check("disks kept apart are recovered", e["failed"] == 0 and not set(H.values()) - set(hashes(TMP + "/apart").values()), e)
     check("both disks are listed", {f["fs"] for f in fs_.values()} == {"ext4", "NTFS"}, {f["fs"] for f in fs_.values()})
 main([handover, unrelated, t0, t1, t2, t3, t4, t5, t6, t7, t8], __file__)

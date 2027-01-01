@@ -58,7 +58,8 @@ final class RaidModel {
     /// The layout in the engine's words.
     var spec: String {
         switch mode {
-        case .automatic: choice ?? ""
+        // Layouts were offered and declined: keep the disks apart.
+        case .automatic: choice ?? (layouts.isEmpty ? "" : "none")
         case .manual:
             [level.rawValue, layout, "\(level.striped ? stripe : 64)K", order.map { $0.map(String.init) ?? "-" }.joined(separator: "/")].joined(separator: ",") + (start > 0 ? ",+\(start)K" : "")
         }

@@ -81,7 +81,8 @@ fn assemble(specs: &[String], disks: Vec<Disk>, raid: &str) -> io::Result<Source
         src.raid = raid.into();
         return Ok(src);
     }
-    let src = compose(disks.clone(), None);
+    let mut src = compose(disks.clone(), None);
+    src.raid = raid.into();
     if raid == "none" || disks.len() < 2 || src.pieces.iter().any(|p| !p.title.starts_with("Disk ")) {
         return Ok(src);
     }
@@ -96,6 +97,7 @@ fn assemble(specs: &[String], disks: Vec<Disk>, raid: &str) -> io::Result<Source
         }
         f => {
             let mut s = src;
+            s.raid = "none".into();
             s.notes.push(match f {
                 Some(f) => format!("The disks may form an array ({}), but the evidence is thin, so they were scanned one by one. Choose the RAID settings yourself to scan them together.", f.spec.title()),
                 None => "The disks show no sign of belonging together and were scanned one by one.".into(),
