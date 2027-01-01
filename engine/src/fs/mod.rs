@@ -8,6 +8,7 @@ pub mod ext;
 pub mod fat;
 pub mod hfs;
 pub mod ntfs;
+pub mod xfs;
 
 use crate::model::FileRec;
 use crate::source::{Rd, Source};
@@ -38,6 +39,7 @@ pub enum Deep {
     Hfs(Box<hfs::Ctx>),
     Apfs(Box<apfs::Ctx>),
     Ext(Box<ext::Ctx>),
+    Xfs(Box<xfs::Ctx>),
 }
 
 impl Volume {
@@ -110,6 +112,8 @@ pub fn open_with(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
         hfs::open(src, base, &b[1024..])
     } else if ext::is_super(slice(b, 1024, 1024)) {
         ext::open(src, base, &b[1024..2048])
+    } else if xfs::is_super(b) {
+        xfs::open(src, base, b)
     } else if btrfs::is_super(b) || btrfs::is_super(&src.get(base + 65536, 4096)) {
         btrfs::open(src, base)
     } else if has(b, 510, b"\x55\xAA") {

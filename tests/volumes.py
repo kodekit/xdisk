@@ -70,6 +70,36 @@ def fuzzed(kind, seed, build):
 def ext_fuzz0(): fuzzed("ext4", 0, lambda i: sh("mkfs.ext4", "-q", "-F", i))
 def ext_fuzz1(): fuzzed("ext3", 1, lambda i: sh("mkfs.ext3", "-q", "-F", i))
 
+def scattered():
+    # Files in hundreds of pieces keep their block lists in trees of their own.
+    for kind in ("ext4", "ext3", "xfs", "btrfs"):
+        img = raw(TMP + "/v.img", 400); sh(f"mkfs.{kind}", "-q", "-F" if kind[0] == "e" else "-f", img); rnd = random.Random(6)
+        with mounted(img) as m:
+            os.makedirs(m + "/d"); fd = [os.open(f"{m}/d/{n}", os.O_CREAT | os.O_WRONLY) for n in ("a.bin", "b.bin", "c.bin")]
+            for i in range(500):
+                for k, f in enumerate(fd): os.pwrite(f, rnd.randbytes(8192), i * (8192 if k < 2 else 20480)); os.fdatasync(f)
+            [os.close(f) for f in fd]; want = {n: md5(f"{m}/d/{n}") for n in ("a.bin", "b.bin", "c.bin")}
+            n = subprocess.run(["filefrag", m + "/d/a.bin"], capture_output=True, text=True).stdout.split()[1]
+        with mounted(img) as m: shutil.rmtree(m + "/d")
+        compare(f"{kind} files in {n} pieces", want, img, "--quick")
+
+def xfs(*mk):
+    img = raw(TMP + "/v.img", 400); sh("mkfs.xfs", "-q", "-f", *mk, img)
+    if "crc=0" in str(mk):
+        os.makedirs(TMP + "/mnt", exist_ok=True)
+        if subprocess.run(["mount", img, TMP + "/mnt"], capture_output=True).returncode: return print("  skip XFS version 4: this kernel cannot mount it")
+        sh("umount", TMP + "/mnt")
+    volume(" ".join(("xfs",) + mk), img)
+def xfs_v4(): xfs("-m", "crc=0,finobt=0,rmapbt=0,reflink=0", "-i", "sparse=0")
+def xfs_1k(): xfs("-b", "size=1024")
+def xfs_plain(): xfs("-n", "size=8192", "-m", "bigtime=0", "-i", "nrext64=0")
+def xfs_fuzz(): fuzzed("xfs", 3, lambda i: sh("mkfs.xfs", "-q", "-f", i))
+def xfs_damaged():
+    img = raw(TMP + "/v.img", 400); sh("mkfs.xfs", "-q", "-f", img)
+    with mounted(img) as m: fill(m)
+    with mounted(img) as m: drop(m)
+    with open(img, "r+b") as f: f.write(bytes(512))
+    compare("xfs without its first superblock", H, img)
 def btrfs(*opt, mk=()):
     img = raw(TMP + "/v.img", 400); sh("mkfs.btrfs", "-q", "-f", *mk, img); volume(" ".join(("btrfs",) + mk + opt), img, *opt)
 def btrfs_zstd(): btrfs("-o", "compress-force=zstd")
@@ -111,4 +141,4 @@ def btrfs_damaged():
 
 def btrfs_fuzz(): fuzzed("btrfs", 2, lambda i: sh("mkfs.btrfs", "-q", "-f", i))
 
-main([btrfs, btrfs_multi, btrfs_subvolumes, btrfs_damaged, btrfs_zstd, btrfs_lzo, btrfs_zlib, btrfs_fuzz, ntfs_compressed, damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)
+main([scattered, xfs, xfs_v4, xfs_1k, xfs_plain, xfs_damaged, xfs_fuzz, btrfs, btrfs_multi, btrfs_subvolumes, btrfs_damaged, btrfs_zstd, btrfs_lzo, btrfs_zlib, btrfs_fuzz, ntfs_compressed, damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const EXTENT_TREE: u64 = 2;
 const FS_TREE: u64 = 5;
 const ROOT_DIR: u64 = 256;
+const TREE_LOG: u64 = u64::MAX - 5;
 const LIVE: u64 = u64::MAX;
 
 fn is_root(id: u64) -> bool {
@@ -183,7 +184,7 @@ pub fn open(src: &Source, base: u64) -> Option<Volume> {
     }
 
     // Every older tree block still intact in the metadata area.
-    let mut block = vec![];
+    let (mut block, mut logs) = (vec![], vec![]);
     let list: Vec<(u64, u64)> = g.chunks.iter().filter(|c| c.1.kind & 6 != 0).map(|c| (*c.0, c.1.len)).collect();
     for (start, len) in list {
         for o in (0..len / g.node as u64).map(|i| start + i * g.node as u64) {
@@ -196,8 +197,18 @@ pub fn open(src: &Source, base: u64) -> Option<Volume> {
                     c.subvols(&block);
                 } else if is_root(owner) {
                     c.leaf(&block, owner, gen);
+                } else if owner == TREE_LOG && logs.len() < 200_000 {
+                    logs.push((gen, block.clone()));
                 }
             }
+        }
+    }
+    // Writes that were synced one by one. The log does not say which file tree it is for.
+    let mut home: HashMap<u64, u64> = HashMap::new();
+    c.facts.keys().for_each(|k| _ = home.entry(k.1).and_modify(|r| *r = (*r).min(k.0)).or_insert(k.0));
+    for (gen, b) in logs {
+        if let Some(ino) = items(&b).map(|i| i.0).find(|i| *i > ROOT_DIR) {
+            c.leaf(&b, home.get(&ino).copied().unwrap_or(FS_TREE), gen);
         }
     }
     for (k, f) in &c.facts {
@@ -334,7 +345,7 @@ impl Ctx {
                     let i = Inode { size: le64(d, 16), bytes: le64(d, 24), links: le32(d, 40), mode: le32(d, 52), mtime: le64(d, 136) as i64 };
                     let f = self.facts.entry((root, ino)).or_default();
                     // A file about to go has no links or has been cut short already.
-                    let rank = |g: u64, i: &Inode| (i.links > 0, i.size > 0, g);
+                    let rank = |g: u64, i: &Inode| (i.links > 0, i.size > 0, g, i.size);
                     if f.inode.as_ref().is_none_or(|x| rank(x.0, &x.1) < rank(gen, &i)) {
                         f.inode = Some((gen, i));
                     }
@@ -417,7 +428,14 @@ impl Ctx {
         let end = f.ext.iter().next_back().map_or(0, |e| e.0 + e.1 .1.len);
         // Without its inode, a named file still has the length of its extents.
         let i = match inode {
-            Some(i) if i.mode >> 12 == 8 => i,
+            Some(mut i) if i.mode >> 12 == 8 => {
+                // Extents newer than the inode that reach further: the inode is out of date.
+                let gen = f.inode.as_ref().map_or(0, |x| x.0);
+                if st != State::Existing && f.ext.iter().next_back().is_some_and(|e| e.1 .0 > gen && e.1 .1.inline.is_none() && e.1 .1.at > 0) && end >= i.size + 4096 {
+                    (i.size, i.bytes) = (end, 0);
+                }
+                i
+            }
             Some(_) => return None,
             None if f.names.is_empty() || f.ext.is_empty() => return None,
             None => Inode { size: end, ..Default::default() },

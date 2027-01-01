@@ -1,7 +1,7 @@
 //! Scan orchestration: partitions -> filesystem metadata -> deep pass.
 
 use crate::carve;
-use crate::fs::{self, apfs, exfat, ext, fat, hfs, ntfs, Deep, Volume};
+use crate::fs::{self, apfs, exfat, ext, fat, hfs, ntfs, xfs, Deep, Volume};
 use crate::model::*;
 use crate::source::{clip, Rd, Source, Win};
 use crate::storage::{partitions, Part};
@@ -413,6 +413,11 @@ impl<'a> Scan<'a> {
                     let b = fetch(abs, c.bs as usize);
                     c.map_block(abs, &b);
                 }
+                Deep::Xfs(c) if s.starts_with(b"IN") => c.stray(abs, s),
+                Deep::Xfs(c) if (abs - v.base) % c.bs == 0 && xfs::is_dir(s) => {
+                    let b = fetch(abs, c.dir_size());
+                    guard(|| Some(c.stray_dir(&b)));
+                }
                 _ => continue,
             }
             for f in &mut found {
@@ -463,6 +468,14 @@ impl<'a> Scan<'a> {
         } else if has(s, 64, b"_BHRfS_M") {
             bases = vec![abs.checked_sub(le64(s, 48))];
             (7, None)
+        } else if xfs::is_super(s) {
+            // Every allocation group starts with a copy; the first one counts.
+            let step = (be32(s, 84) as u64).saturating_mul(be32(s, 4) as u64).max(1);
+            if self.vols.iter().any(|v| v.kind == "XFS" && abs >= v.base && abs < v.base + v.size) {
+                return;
+            }
+            bases = (0..be32(s, 88).min(64) as u64).rev().map(|k| abs.checked_sub(k.saturating_mul(step)).filter(|b| self.src.get(b + 2 * be16(s, 102) as u64, 12)[..4] == *b"XAGI" && self.src.get(b + 2 * be16(s, 102) as u64, 12)[8..] == [0; 4])).collect();
+            (8, None)
         } else if ext::is_super(s) {
             bases = vec![ext::base_of(s, abs)];
             if bases[0].is_none_or(|b| self.vols.iter().any(|v| v.base == b && v.kind.starts_with("ext"))) {
@@ -498,6 +511,7 @@ impl<'a> Scan<'a> {
                 Deep::Hfs(c) => guard(|| Some(c.finish())),
                 Deep::Apfs(c) => guard(|| Some(c.finish())),
                 Deep::Ext(c) => guard(|| Some(c.finish(src))),
+                Deep::Xfs(c) => guard(|| Some(c.finish(src))),
                 _ => None,
             };
             out.extend(r.unwrap_or_default().into_iter().map(|mut f| {
