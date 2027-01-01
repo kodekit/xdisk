@@ -76,10 +76,10 @@ struct XdiskApp: App {
                     model.scan?.stopRecovery()
                 }
                 .task {
-                    await model.reload()
                     // `xdisk --scan image.dmg` starts a scan straight away.
                     let a = CommandLine.arguments
                     if let i = a.firstIndex(of: "--scan"), i + 1 < a.count { model.scan(image: URL(fileURLWithPath: a[i + 1])) }
+                    await model.reload()
                 }
         }
         .defaultSize(width: 1180, height: 740)
@@ -107,7 +107,9 @@ struct MainView: View {
         @Bindable var model = model
         NavigationSplitView {
             List(selection: selection) {
-                Section("Disks") { rows(model.disks.filter { !$0.isImage }) }
+                Section("Disks") {
+                    if model.loaded { rows(model.disks.filter { !$0.isImage }) } else { Text("Looking for disks\u{2026}").foregroundStyle(.secondary) }
+                }
                 if model.disks.contains(where: \.isImage) {
                     Section("Attached Images") { rows(model.disks.filter(\.isImage)) }
                 }

@@ -8,6 +8,23 @@ M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); mkdir -p "$
 hdiutil detach -quiet "$M"; M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); rm -rf "$M/Trip"; sync; hdiutil detach -quiet "$M"
 shot() { screencapture -x "$OUT/$1.png"; }
 ui() { osascript -e "tell application \"System Events\" to tell process \"xdisk\"" -e "$1" -e "end tell"; }
+# Press a button by its label; works wherever it is on screen.
+press() { osascript - "$1" <<'AS'
+on run argv
+  tell application "System Events" to tell process "xdisk"
+    repeat with e in (get entire contents of window 1)
+      try
+        if (role of e is "AXButton") and ((name of e as text) is (item 1 of argv) or (description of e as text) is (item 1 of argv)) then
+          perform action "AXPress" of e
+          return "pressed " & item 1 of argv
+        end if
+      end try
+    end repeat
+  end tell
+  error "no button " & item 1 of argv
+end run
+AS
+}
 APP=dist/xdisk.app/Contents/MacOS/xdisk
 "$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; shot 1-welcome
 ui 'set frontmost to true'
@@ -17,7 +34,7 @@ kill $P; sleep 1
 ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; sleep 1
 ui 'click at {390, 451}'; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
-ui 'click at {328, 718}'; sleep 1; ui 'click at {1145, 718}'; sleep 3
+press 'Select All Shown'; sleep 1; press 'Recover…'; sleep 3
 mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; ui 'key code 36'; sleep 2; shot 4-choose; ui 'key code 36'; sleep 6; shot 5-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'; sleep 2; shot 6-dark

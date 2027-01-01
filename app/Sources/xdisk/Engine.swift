@@ -105,7 +105,7 @@ final class Engine: @unchecked Sendable {
 }
 
 enum Shell {
-    struct Result { let status: Int32; let out: Data; let err: String }
+    struct Result: Sendable { let status: Int32; let out: Data; let err: String }
     static func run(_ tool: String, _ args: [String]) async -> Result {
         await Task.detached {
             let p = Process(), o = Pipe(), e = Pipe()

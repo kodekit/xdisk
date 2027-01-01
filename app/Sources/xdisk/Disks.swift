@@ -29,10 +29,16 @@ struct Disk: Identifiable, Hashable {
                 return part(v, kind: "APFS", mount: mount)
             }
         }
+        // One diskutil call per disk takes a while each, so ask for all of them at once.
+        let physical = entries.filter { $0["APFSPhysicalStores"] == nil }.compactMap { $0["DeviceIdentifier"] as? String }
+        let infos = await withTaskGroup(of: (String, Shell.Result).self) { g in
+            for id in physical { g.addTask { (id, await Shell.run("/usr/sbin/diskutil", ["info", "-plist", id])) } }
+            return await g.reduce(into: [String: Shell.Result]()) { $0[$1.0] = $1.1 }
+        }
         var disks: [Disk] = []
-        for e in entries where e["APFSPhysicalStores"] == nil {
-            guard let id = e["DeviceIdentifier"] as? String else { continue }
-            let i = await Shell.plist("/usr/sbin/diskutil", ["info", "-plist", id])
+        for id in physical {
+            guard let e = entries.first(where: { $0["DeviceIdentifier"] as? String == id }) else { continue }
+            let i = infos[id].flatMap { try? PropertyListSerialization.propertyList(from: $0.out, format: nil) } as? [String: Any] ?? [:]
             var parts: [Part] = []
             for p in e["Partitions"] as? [[String: Any]] ?? [] {
                 guard let pid = p["DeviceIdentifier"] as? String else { continue }
