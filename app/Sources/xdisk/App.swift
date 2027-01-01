@@ -54,7 +54,16 @@ final class AppModel {
         p.message = "Choose a disk image (.dmg, .img, .dd, .raw, .iso\u{2026})"
         p.prompt = "Scan"
         p.treatsFilePackagesAsDirectories = false
-        if p.runModal() == .OK, let u = p.url { scan(image: u) }
+        Task { if let u = await p.pick() { scan(image: u) } }
+    }
+}
+
+extension NSSavePanel {
+    /// Shows the panel as a sheet. `runModal()` would block the main thread while the panel loads.
+    func pick() async -> URL? {
+        guard let w = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) else { return await begin() == .OK ? url : nil }
+        guard w.attachedSheet == nil else { return nil }
+        return await beginSheetModal(for: w) == .OK ? url : nil
     }
 }
 

@@ -29,7 +29,9 @@ kill $P; sleep 1
 ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 640}"; sleep 1
 click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
-click 326 -22; sleep 1; click -58 -22; sleep 4; shot 4a-panel
+click 326 -22; sleep 1; click -58 -22
+for i in $(seq 15); do [ "$(ui 'count of sheets of window 1')" = 1 ] && break; sleep 1; done; echo "folder panel after ${i}s"; shot 4a-panel
+[ "$i" = 15 ] && sample $P 1 -file "$OUT/hang.txt" >/dev/null
 mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; shot 4b-path; ui 'key code 36'; sleep 2; shot 4c-chosen; ui 'key code 36'; sleep 6; shot 5-recovered
 ui 'get {size, position} of window 1'; ui 'get name of every window'; find ~/Documents ~/Desktop ~/Downloads -maxdepth 2 -name '*ecover*' 2>/dev/null
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }

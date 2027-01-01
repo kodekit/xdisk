@@ -84,8 +84,8 @@ struct DiskView: View {
         let p = NSSavePanel()
         p.nameFieldStringValue = "\(disk.name.replacingOccurrences(of: "/", with: "-")).img"
         p.message = "Save to a different disk with at least \(disk.size.formatted(.byteCount(style: .file))) free. To continue an unfinished image, choose the same file."
-        guard p.runModal() == .OK, let url = p.url else { return }
         Task {
+            guard let url = await p.pick() else { return }
             do { let m = ImagingModel(source: try await .device(disk.id, title: disk.name), out: url); imaging = m; m.start() }
             catch is CancellationError {} catch { model.error = error.localizedDescription }
         }

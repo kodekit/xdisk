@@ -181,7 +181,7 @@ struct ResultsView: View {
         (p.canChooseFiles, p.canChooseDirectories, p.canCreateDirectories) = (false, true, true)
         p.message = "Choose a folder on a different disk from the one you are recovering."
         p.prompt = "Recover Here"
-        if p.runModal() == .OK, let u = p.url { scan.recover(to: u) }
+        Task { if let u = await p.pick() { scan.recover(to: u) } }
     }
     private var progressSheet: some View {
         let e = scan.recovering
