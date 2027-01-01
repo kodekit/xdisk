@@ -23,9 +23,9 @@ JS
 cat > "$T/panel.swift" <<'SWIFT'
 import AppKit
 NSApplication.shared.setActivationPolicy(.accessory)
-let t = Date(); _ = NSOpenPanel(); print("bare program: first file panel after", Int(Date().timeIntervalSince(t)), "s")
+let t = Date(); _ = NSOpenPanel(); let s = Int(Date().timeIntervalSince(t)); print("bare program: file panel after \(s) s"); exit(s < 20 ? 0 : 1)
 SWIFT
-swiftc "$T/panel.swift" -o "$T/panel"; "$T/panel"; "$T/panel"
+swiftc "$T/panel.swift" -o "$T/panel"; for i in 1 2 3 4 5 6 7 8; do "$T/panel" && break; done
 # The ARM runner has a 1024-point screen, like a 13-inch MacBook set to larger text.
 SW=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.frame.size.width'); W=$((${SW%.*} < 1220 ? 984 : 1180)); echo "screen $SW, window $W"
 APP=dist/xdisk.app/Contents/MacOS/xdisk
@@ -33,7 +33,7 @@ APP=dist/xdisk.app/Contents/MacOS/xdisk
 ui 'set frontmost to true'
 ui 'select row 3 of outline 1 of scroll area 1 of group 1 of splitter group 1 of group 1 of window 1'; sleep 2; shot 2-disk
 kill $P; sleep 1
-"$APP" --scan "$T/card.dmg" & P=$!; sleep 9
+"$APP" --scan "$T/card.dmg" & P=$!; for i in $(seq 30); do sleep 1; ui 'get position of window 1' >/dev/null 2>&1 && break; done; sleep 8
 ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set size of window 1 to {$W, 640}"; sleep 1
 click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
