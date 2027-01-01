@@ -1,0 +1,57 @@
+import csv, glob, hashlib, json, os, subprocess, sys, tempfile, shutil
+ENGINE = os.environ.get("XDISK_ENGINE") or os.path.join(os.path.dirname(__file__), "../engine/target/release/xdisk-engine")
+TMP = os.environ.get("XDISK_TMP") or tempfile.mkdtemp(prefix="xdisk-test-")
+
+def md5(p): return hashlib.md5(open(p, "rb").read()).hexdigest()
+def sh(*a, **k): return subprocess.run(a, check=True, capture_output=True, text=True, **k).stdout
+def hashes(d):
+    return {os.path.relpath(os.path.join(r, f), d): md5(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs}
+
+def engine(*a, ok=True):
+    r = subprocess.run([ENGINE, *a], capture_output=True, text=True)
+    ev = [json.loads(l) for l in r.stdout.splitlines()]
+    if "panicked" in r.stderr: sys.exit("PANIC: " + r.stderr[:2000])
+    if ok and r.returncode: sys.exit(f"engine failed: {ev[-1:]} {r.stderr}")
+    return ev
+
+def scan(img, *a):
+    s = os.path.join(TMP, "s.xdisk")
+    ev = engine("scan", "--source", img, "--session", s, *a)
+    files = {}
+    for e in ev:
+        if e["t"] == "files": files.update({f["id"]: f for f in e["items"]})
+        if e["t"] == "drop": [files.pop(i, None) for i in e["ids"]]
+    saved = [f for e in engine("list", "--session", s) if e["t"] == "files" for f in e["items"]]
+    assert {f["id"] for f in saved} == set(files), "live events and saved session differ"
+    return files, s, ev
+
+def recover(img, s, ids=None):
+    d = os.path.join(TMP, "out"); shutil.rmtree(d, ignore_errors=True)
+    ev = engine("recover", "--session", s, "--source", img, "--dest", d, *(["--ids", ",".join(map(str, ids))] if ids else []))
+    root = ev[-1]["folder"]
+    return root, ev[-1], list(csv.DictReader(open(glob.glob(root + "/*.csv")[0])))
+
+fails = []
+def check(name, cond, info=""):
+    print(("  ok   " if cond else "  FAIL ") + name, "" if cond else info, flush=True)
+    if not cond: fails.append(name)
+
+def named_as(want, rel):
+    # FAT overwrites the first letter of a deleted name; without a long-name entry it is lost.
+    have = os.path.basename(rel)
+    return have == want or have == "_" + want[1:]
+
+def compare(title, want, img, *args, states=("deleted", "lost"), named=True, allow=()):
+    """Scan, recover, and demand that every wanted file is back byte for byte."""
+    files, s, ev = scan(img, *args)
+    ids = [i for i, f in files.items() if f["state"] in states and f["chance"] != "none"]
+    root, done, rep = recover(img, s, ids) if ids else ("", {}, [])
+    got = {}
+    for rel, h in (hashes(root) if root else {}).items(): got.setdefault(h, []).append(rel)
+    ok = lambda n, h: h in got and (not named or any(named_as(n, g) for g in got[h]))
+    miss = [n for n, h in want.items() if not ok(n, h) and not any(a in n for a in allow)]
+    check(f"{title}: {len(want) - len(miss)}/{len(want)} recovered byte-exact", not miss, f"missing {miss}")
+    return files, ev, rep
+
+def finish():
+    print("FAILED: " + ", ".join(fails) if fails else "ALL PASSED"); sys.exit(bool(fails))

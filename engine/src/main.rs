@@ -1,0 +1,138 @@
+mod carve;
+mod fs;
+mod image;
+mod model;
+mod recover;
+mod scan;
+mod snapshot;
+mod source;
+mod util;
+
+use recover::err;
+use scan::{emit, Header, STOP};
+use serde_json::json;
+use source::{Rd, Source};
+use std::collections::HashMap;
+use std::io;
+use std::sync::atomic::Ordering;
+
+const USAGE: &str = "xdisk-engine: read-only file recovery
+
+  scan     --source SRC --session FILE [--quick] [--full]
+  list     --session FILE
+  recover  --session FILE --source SRC --dest DIR [--ids 1,2 | --ids-file FILE] [--flat] [--device diskN]
+  image    --source SRC --out FILE [--device diskN]
+  snapdiff --snapshot DIR --live DIR --session FILE [--sub Users]
+
+SRC is a device (/dev/rdisk4), an image file, or fd:N. The source is never written to.
+--full also scans space that the file system marks as in use.
+Without --ids, recover takes every deleted, lost or carved file that has a chance.
+Output is one JSON object per line.";
+
+extern "C" fn on_signal(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+fn main() {
+    unsafe {
+        for s in [libc::SIGINT, libc::SIGTERM] {
+            libc::signal(s, on_signal as *const () as libc::sighandler_t);
+        }
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    if let Err(e) = run() {
+        let msg = match e.raw_os_error() {
+            Some(libc::EACCES | libc::EPERM) => format!("Permission denied. ({e})"),
+            Some(libc::EBUSY) => format!("The disk is busy. Unmount it and try again. ({e})"),
+            _ => e.to_string(),
+        };
+        emit(json!({"t":"error","text":msg}));
+        std::process::exit(1);
+    }
+}
+
+fn run() -> io::Result<()> {
+    let mut a = std::env::args().skip(1);
+    let cmd = a.next().unwrap_or_default();
+    let mut o: HashMap<String, String> = HashMap::new();
+    while let Some(k) = a.next() {
+        let k = k.strip_prefix("--").ok_or_else(|| err(format!("unexpected argument {k}")))?.to_string();
+        let v = if matches!(k.as_str(), "quick" | "full" | "flat") { String::new() } else { a.next().ok_or_else(|| err(format!("--{k} needs a value")))? };
+        o.insert(k, v);
+    }
+    let get = |k: &str| o.get(k).map(String::as_str).ok_or_else(|| err(format!("--{k} is required")));
+    let opt = |k: &str| o.get(k).map(String::as_str);
+    let device = opt("device").or(opt("source").filter(|s| s.starts_with("/dev/")));
+    match cmd.as_str() {
+        "scan" => {
+            let (spec, out) = (get("source")?, get("session")?);
+            let src = Source::open(spec)?;
+            emit(json!({"t":"start","size":src.len()}));
+            let print = scan::fingerprint(&src);
+            let mut s = scan::Scan::new(&src, false);
+            s.quick();
+            let deep = opt("quick").is_none();
+            let (scanned, complete) = if deep && !scan::stopped() { s.deep(opt("full").is_some()) } else { (0, !scan::stopped()) };
+            let bad = src.bad.load(Ordering::Relaxed);
+            if bad > 0 {
+                s.note(format!("{} KB could not be read. If the disk is failing, make an image first and scan that.", bad.div_ceil(1024)));
+            }
+            let mut h = Header {
+                xdisk: 1,
+                source: opt("device").unwrap_or(spec).into(),
+                size: src.len(),
+                print,
+                created: scan::now(),
+                complete,
+                deep,
+                scanned,
+                files: 0,
+                notes: vec![],
+            };
+            s.save(out, &mut h)?;
+            emit(json!({"t":"done","session":out,"complete":complete,"files":h.files}));
+        }
+        "list" => {
+            let s = recover::load(get("session")?)?;
+            emit(json!({"t":"session","head":s.head}));
+            let mut b = Vec::new();
+            for f in s.files(None) {
+                b.push(scan::public(&f?));
+                if b.len() == 500 {
+                    emit(json!({"t":"files","items":std::mem::take(&mut b)}));
+                }
+            }
+            emit(json!({"t":"files","items":b}));
+            emit(json!({"t":"done"}));
+        }
+        "recover" => {
+            let list = match opt("ids-file") {
+                Some(p) => Some(std::fs::read_to_string(p)?),
+                None => opt("ids").map(String::from),
+            };
+            let dest = get("dest")?;
+            if let (Some(d), false) = (device, o.contains_key("flat")) {
+                recover::guard_dest(d, dest)?;
+            }
+            recover::run(&recover::Opts {
+                session: get("session")?,
+                source: opt("source").unwrap_or(""),
+                dest,
+                ids: list.map(|l| l.split([',', '\n']).filter_map(|x| x.trim().parse().ok()).collect()),
+                flat: o.contains_key("flat"),
+            })?;
+        }
+        "image" => {
+            let out = get("out")?;
+            if let Some(d) = device {
+                let p = std::path::Path::new(out).parent().filter(|p| !p.as_os_str().is_empty());
+                recover::guard_dest(d, &p.map(|p| p.to_string_lossy().into_owned()).unwrap_or(".".into()))?;
+            }
+            image::run(get("source")?, out)?;
+        }
+        "snapdiff" => snapshot::run(get("snapshot")?, get("live")?, opt("sub").unwrap_or("Users"), get("session")?)?,
+        "version" => println!("{}", env!("CARGO_PKG_VERSION")),
+        _ => eprintln!("{USAGE}"),
+    }
+    Ok(())
+}
