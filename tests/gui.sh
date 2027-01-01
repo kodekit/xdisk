@@ -18,6 +18,14 @@ function run(a) {
 }
 JS
 }
+# Starting Apple's file panel service for the first time can take most of a minute on the Intel runner, and
+# NSOpenPanel() gives up if it takes longer. Start it from a bare program, so xdisk is tested on a warm system.
+cat > "$T/panel.swift" <<'SWIFT'
+import AppKit
+NSApplication.shared.setActivationPolicy(.accessory)
+let t = Date(); _ = NSOpenPanel(); print("bare program: first file panel after", Int(Date().timeIntervalSince(t)), "s")
+SWIFT
+swiftc "$T/panel.swift" -o "$T/panel"; "$T/panel"; "$T/panel"
 # The ARM runner has a 1024-point screen, like a 13-inch MacBook set to larger text.
 SW=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.frame.size.width'); W=$((${SW%.*} < 1220 ? 984 : 1180)); echo "screen $SW, window $W"
 APP=dist/xdisk.app/Contents/MacOS/xdisk
@@ -30,9 +38,8 @@ ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set s
 click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
 click 326 -22; sleep 1; click -58 -22
-# macOS can take most of a minute to start its panel service for the first time on the Intel runner, for any app.
-for i in $(seq 90); do [ "$(ui 'count of sheets of window 1' 2>/dev/null)" = 1 ] && break; sleep 1; done; echo "folder panel after ${i}s"; shot 4a-panel
-[ "$i" = 90 ] && sample $P 1 -file "$OUT/hang.txt" >/dev/null
+for i in $(seq 30); do [ "$(ui 'count of sheets of window 1' 2>/dev/null)" = 1 ] && break; sleep 1; done; echo "folder panel after ${i}s"; shot 4a-panel
+[ "$i" = 30 ] && sample $P 1 -file "$OUT/hang.txt" >/dev/null
 sleep 2
 mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; shot 4b-path; ui 'key code 36'; sleep 2; shot 4c-chosen; ui 'key code 36'; sleep 6; shot 5-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }

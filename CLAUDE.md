@@ -28,7 +28,7 @@ File recovery for macOS (universal: Intel + Apple Silicon; main target Tahoe 26.
 - Apple's `.doc` writer chains FAT sectors instead of marking them 0xFFFFFFFD.
 - After a delete, macOS often overwrites the first freed blocks with its own metadata. Tests use `still_on_disk()` as the oracle.
 - Runners `macos-26-intel` and `macos-26` exist; `tmutil localsnapshot` fails there, and authopen needs a person, so snapshots and real-disk permission prompts are only testable on a real Mac.
-- On the Intel runner the first `NSOpenPanel()` of any app takes about 40 s (1 s afterwards); `gui.sh` waits for it. SwiftUI controls ignore System Events clicks there, hence the CGEvent clicks.
+- On the Intel runner the first `NSOpenPanel()` of any program takes 40 s or more and can fail silently; `gui.sh` warms it up with a bare program. SwiftUI controls ignore System Events clicks there, hence the CGEvent clicks.
 
 ## Working agreement
 One branch per version, no pull requests, no migration code. Run the tests before pushing. Bump `engine/Cargo.toml` (the app takes its version from there) and add to `CHANGELOG.md`.
