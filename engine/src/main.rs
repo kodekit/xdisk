@@ -3,6 +3,7 @@ mod detect;
 mod fs;
 mod image;
 mod model;
+mod pack;
 mod raid;
 mod recover;
 mod scan;

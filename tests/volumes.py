@@ -20,6 +20,20 @@ def ext2():
     check("ext2 has no false positives marked high", len(junk) <= len(plain), [(f["name"], f["size"]) for f in junk])
     check("ext2 lists live files as existing", sum(f["state"] == "existing" for f in fs_.values()) == 6)
 
+def ntfs_compressed():
+    img = raw(TMP + "/v.img", 200); sh("mkntfs", "-F", "-Q", "-c", "4096", img); o = ("-t", "ntfs-3g", "-o", "compression")
+    rnd = random.Random(4); want = {}
+    os.makedirs(TMP + "/t")
+    for n, b in (("words.txt", b" ".join(rnd.choice((b"alpha", b"beta", b"gamma", b"delta")) for _ in range(90_000))), ("mixed.bin", b"".join(rnd.randbytes(40_000) + b"ab" * 30_000 + bytes(150_000) for _ in range(6))), ("short.txt", b"word " * 2000)):
+        open(f"{TMP}/t/{n}", "wb").write(b); want[n] = md5(f"{TMP}/t/{n}")
+    with mounted(img, *o) as m:
+        os.makedirs(m + "/packed"); os.setxattr(m + "/packed", "system.ntfs_attrib_be", (0x810).to_bytes(4, "big"))
+        for n in want: shutil.copy(f"{TMP}/t/{n}", m + "/packed/" + n)
+    with mounted(img, *o) as m:
+        check("files really are compressed", os.stat(m + "/packed/words.txt").st_blocks * 512 < os.stat(m + "/packed/words.txt").st_size)
+        for n in want: os.remove(m + "/packed/" + n)
+    compare("NTFS compressed files", want, img, "--quick")
+
 def damaged():
     img = raw(TMP + "/v.img", 200); sh("mkfs.ext4", "-q", "-F", img)
     with mounted(img) as m: fill(m)
@@ -56,4 +70,4 @@ def fuzzed(kind, seed, build):
 def ext_fuzz0(): fuzzed("ext4", 0, lambda i: sh("mkfs.ext4", "-q", "-F", i))
 def ext_fuzz1(): fuzzed("ext3", 1, lambda i: sh("mkfs.ext3", "-q", "-F", i))
 
-main([damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)
+main([ntfs_compressed, damaged, ext_fuzz0, ext_fuzz1, ext4, ext4_1k, ext4_old, ext4_inline, ext3, ext2], __file__)

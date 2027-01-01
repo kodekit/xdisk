@@ -27,6 +27,9 @@ struct Rec {
     runs: Vec<(u64, Vec<Extent>)>,
     inline: Option<Vec<u8>>,
     flags: u16,
+    /// Compression unit in clusters, as a power of two.
+    unit: u8,
+    wof: bool,
 }
 
 /// Apply the update-sequence fixups; false if the record is torn.
@@ -102,6 +105,7 @@ fn parse(r: &[u8], g: (u64, u64, u64)) -> Rec {
                     f.pseq = le16(v, 6);
                 }
             }
+            0x80 if a[9] == 17 => f.wof |= utf16(slice(a, le16(a, 10) as usize, 34), false) == "WofCompressedData",
             0x80 if a[9] == 0 => {
                 f.flags |= le16(a, 12);
                 if res {
@@ -111,6 +115,7 @@ fn parse(r: &[u8], g: (u64, u64, u64)) -> Rec {
                     let low = le64(a, 16);
                     if low == 0 {
                         f.size = Some(le64(a, 48));
+                        f.unit = a[34];
                     }
                     f.runs.push((low, runlist(slice(a, le16(a, 32) as usize, n.saturating_sub(le16(a, 32) as usize)), g)));
                 }
@@ -210,7 +215,7 @@ pub fn open(src: &Source, base: u64, b: &[u8]) -> Option<Volume> {
     }
     alloc.seal();
     let label = recs.get(&3).and_then(|_| volume_label(src, &mft, rec)).unwrap_or_default();
-    let files = emit(&recs, State::Deleted, size);
+    let files = emit(&recs, State::Deleted, size, cl);
     let mut m = Ranges::default();
     mft.iter().filter(|e| e.0 != HOLE).for_each(|e| m.push(e.0, e.1));
     m.seal();
@@ -246,7 +251,7 @@ fn volume_label(src: &Source, mft: &[Extent], rec: usize) -> Option<String> {
     None
 }
 
-fn emit(recs: &HashMap<u64, Rec>, gone: State, vol: u64) -> Vec<FileRec> {
+fn emit(recs: &HashMap<u64, Rec>, gone: State, vol: u64, cl: u64) -> Vec<FileRec> {
     let mut out = Vec::new();
     for (&no, r) in recs {
         if r.dir || no < 24 || r.name.is_empty() {
@@ -279,20 +284,65 @@ fn emit(recs: &HashMap<u64, Rec>, gone: State, vol: u64) -> Vec<FileRec> {
         let mut runs = r.runs.clone();
         runs.sort_by_key(|x| x.0);
         runs.dedup_by_key(|x| x.0);
-        let ex = runs.into_iter().flat_map(|x| x.1).collect();
+        let ex: Vec<Extent> = runs.into_iter().flat_map(|x| x.1).collect();
+        let squeezed = (r.flags & 0xFF == 1 && r.inline.is_none() && (1..=8).contains(&r.unit)).then(|| unpack(&ex, cl << r.unit, size));
         let st = if r.used && gone != State::Lost { State::Existing } else { gone };
         let mut f = FileRec::new(r.name.clone(), path, size, r.mtime, st, "NTFS", ex);
         if let Some(d) = &r.inline {
             f.inline = Some(hex(d));
         }
-        if r.flags & 0x00FF != 0 && f.inline.is_none() {
-            f.blocked = Some("NTFS-compressed file: not supported".into());
+        if let Some((ex, pack)) = squeezed {
+            (f.extents, f.pack) = (ex, pack);
+        }
+        if r.wof {
+            f.blocked = Some("Compressed by Windows itself (CompactOS): not supported".into());
+        } else if r.flags & 0x00FF != 0 && f.inline.is_none() && f.pack.is_empty() && size > 0 {
+            f.blocked = Some("Unknown NTFS compression".into());
         } else if r.flags & 0x4000 != 0 {
             f.blocked = Some("EFS-encrypted file: not supported".into());
         }
         out.push(f);
     }
     out
+}
+
+/// Compressed files are stored in units. One without a hole is stored as is, one that
+/// ends in a hole is compressed, and one that is all hole is zeros.
+fn unpack(runs: &[Extent], unit: u64, size: u64) -> (Vec<Extent>, Vec<Piece>) {
+    let (mut ex, mut pack): (Vec<Extent>, Vec<Piece>) = (vec![], vec![]);
+    let (mut i, mut o, mut at, mut pos) = (0, 0, 0u64, 0u64);
+    while pos < size && pack.len() < 1 << 24 {
+        let (mut left, mut have, mut any) = (unit, 0, false);
+        while left > 0 {
+            let Some(r) = runs.get(i) else { break };
+            any = true;
+            let n = (r.1 - o).min(left);
+            if r.0 != HOLE {
+                have += n;
+                match ex.last_mut() {
+                    Some(e) if e.0 + e.1 == r.0 + o => e.1 += n,
+                    _ => ex.push((r.0 + o, n)),
+                }
+            }
+            left -= n;
+            o += n;
+            if o == r.1 {
+                (i, o) = (i + 1, 0);
+            }
+        }
+        if !any {
+            break;
+        }
+        let len = unit.min(size - pos);
+        pack.push(match have {
+            0 => (NOTHING, 0, 0, 0, 0, len),
+            n if n == unit => (crate::pack::PLAIN, at, 0, 0, 0, len),
+            n => (crate::pack::LZNT1, at, n as u32, unit as u32, 0, len),
+        });
+        at += have;
+        pos += len;
+    }
+    (ex, pack)
 }
 
 /// Deep pass: an MFT record outside the current MFT (previous format).
@@ -307,5 +357,5 @@ pub fn stray(src: &Source, g: &mut Geo, abs: u64) {
     }
 }
 pub fn finish(g: &mut Geo) -> Vec<FileRec> {
-    emit(&std::mem::take(&mut g.stray), State::Lost, g.size)
+    emit(&std::mem::take(&mut g.stray), State::Lost, g.size, g.cl)
 }

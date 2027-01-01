@@ -1,5 +1,6 @@
 use crate::source::{Rd, Source};
 use crate::util::Ranges;
+use std::cell::RefCell;
 use serde::{Deserialize, Serialize};
 
 pub const HOLE: u64 = u64::MAX;
@@ -49,7 +50,22 @@ pub struct FileRec {
     /// Set when contents need a transform we do not implement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// Contents that are stored compressed: how to make them from the extents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pack: Vec<Piece>,
+    /// Bytes known to be missing from the map.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub gap: u64,
 }
+fn is_none(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A stretch of a file: codec (or `NOTHING` for zeros), where its stored form begins in
+/// the joined extents and how long that is, its decoded length, and the part used
+/// (skip, length).
+pub type Piece = (u8, u64, u32, u32, u32, u64);
+pub const NOTHING: u8 = 255;
 
 impl FileRec {
     pub fn new(name: String, path: String, size: u64, mtime: i64, state: State, fs: &str, mut extents: Vec<Extent>) -> Self {
@@ -70,10 +86,16 @@ impl FileRec {
             extents,
             inline: None,
             blocked: None,
+            pack: vec![],
+            gap: 0,
         }
     }
     pub fn mapped(&self) -> u64 {
-        self.inline.as_ref().map(|s| s.len() as u64 / 2).unwrap_or_else(|| self.extents.iter().map(|e| e.1).sum())
+        if let Some(s) = &self.inline {
+            return s.len() as u64 / 2;
+        }
+        let n: u64 = if self.pack.is_empty() { self.extents.iter().map(|e| e.1).sum() } else { self.pack.iter().map(|p| p.5).sum() };
+        n.min(self.size).saturating_sub(self.gap)
     }
     pub fn start(&self) -> Option<u64> {
         self.extents.iter().find(|e| e.0 != HOLE).map(|e| e.0)
@@ -115,10 +137,18 @@ pub struct FileRd<'a> {
     map: Vec<(u64, Extent)>,
     inline: Option<Vec<u8>>,
     len: u64,
+    pack: Vec<(u64, Piece)>,
+    /// The piece decoded last.
+    last: RefCell<(usize, Vec<u8>)>,
 }
 impl<'a> FileRd<'a> {
     pub fn new(src: &'a Source, f: &FileRec) -> Self {
-        FileRd { inline: f.inline.as_deref().map(unhex), ..Self::of(src, &f.extents, f.size) }
+        let mut p = 0;
+        let pack = f.pack.iter().map(|x| {
+            p += x.5;
+            (p - x.5, *x)
+        }).collect();
+        FileRd { inline: f.inline.as_deref().map(unhex), pack, ..Self::of(src, &f.extents, f.size) }
     }
     pub fn of(src: &'a Source, extents: &[Extent], len: u64) -> Self {
         let mut p = 0;
@@ -130,7 +160,39 @@ impl<'a> FileRd<'a> {
                 r
             })
             .collect();
-        FileRd { src, map, inline: None, len }
+        FileRd { src, map, inline: None, len, pack: vec![], last: RefCell::new((usize::MAX, vec![])) }
+    }
+    fn packed(&self, off: u64, buf: &mut [u8]) -> u64 {
+        let (mut done, mut bad) = (0usize, 0);
+        let mut i = self.pack.partition_point(|m| m.0 <= off).saturating_sub(1);
+        while done < buf.len() {
+            let pos = off + done as u64;
+            let Some(&(start, (codec, at, clen, ulen, skip, len))) = self.pack.get(i) else { break };
+            if pos < start + len {
+                let o = pos - start;
+                let n = ((len - o) as usize).min(buf.len() - done);
+                let out = &mut buf[done..done + n];
+                match codec {
+                    NOTHING => {}
+                    crate::pack::PLAIN => bad += self.stored(at + skip as u64 + o, out),
+                    _ => {
+                        let mut c = self.last.borrow_mut();
+                        if c.0 != i {
+                            let mut raw = vec![0; (clen as usize).min(16 << 20)];
+                            self.stored(at, &mut raw);
+                            *c = (i, crate::pack::decode(codec, &raw, (ulen as usize).min(64 << 20)));
+                        }
+                        let from = (skip as u64 + o) as usize;
+                        let have = c.1.len().saturating_sub(from).min(n);
+                        out[..have].copy_from_slice(&c.1[from.min(c.1.len())..][..have]);
+                        bad += (n - have) as u64;
+                    }
+                }
+                done += n;
+            }
+            i += 1;
+        }
+        bad + (buf.len() - done) as u64
     }
 }
 impl Rd for FileRd<'_> {
@@ -145,6 +207,12 @@ impl Rd for FileRd<'_> {
             buf[..n].copy_from_slice(&d[s..s + n]);
             return (buf.len() - n) as u64;
         }
+        if self.pack.is_empty() { self.stored(off, buf) } else { self.packed(off, buf) }
+    }
+}
+impl FileRd<'_> {
+    /// From the extents as they are on disk.
+    fn stored(&self, off: u64, buf: &mut [u8]) -> u64 {
         let (mut done, mut bad) = (0usize, 0);
         let mut i = self.map.partition_point(|m| m.0 <= off).saturating_sub(1);
         while done < buf.len() {
@@ -201,8 +269,9 @@ fn judge(src: &Source, f: &FileRec, alloc: &Ranges) -> (Chance, String) {
     if f.inline.is_some() {
         return set(Chance::High, "Data is stored inside the file record".into());
     }
+    let held: u64 = f.extents.iter().filter(|e| e.0 != HOLE).map(|e| e.1).sum();
     let over: u64 = f.extents.iter().filter(|e| e.0 != HOLE).map(|e| alloc.overlap(e.0, e.1)).sum();
-    if over >= mapped {
+    if held > 0 && over >= held {
         return set(Chance::None, "Its space has been reused by other files".into());
     }
     let rd = FileRd::new(src, f);
@@ -217,7 +286,7 @@ fn judge(src: &Source, f: &FileRec, alloc: &Ranges) -> (Chance, String) {
         return set(Chance::Low, format!("Contents do not look like .{}; probably overwritten", f.ext));
     }
     if over > 0 {
-        return set(Chance::Low, format!("{}% of its space has been reused", pct(over, mapped).max(1)));
+        return set(Chance::Low, format!("{}% of its space has been reused", pct(over, held).max(1)));
     }
     if mapped < f.size {
         return set(Chance::Low, format!("Only {}% of the data is mapped", pct(mapped, f.size)));

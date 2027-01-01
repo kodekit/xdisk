@@ -80,7 +80,7 @@ pub fn run(o: &Opts) -> io::Result<()> {
     let total: u64 = list.iter().map(|f| f.size).sum();
     let base = Path::new(o.dest);
     fs::create_dir_all(base)?;
-    let need: u64 = list.iter().map(|f| f.extents.iter().filter(|e| e.0 != HOLE).map(|e| e.1).sum::<u64>().max(if snap.is_some() { f.size } else { 0 })).sum();
+    let need: u64 = list.iter().map(|f| f.extents.iter().filter(|e| e.0 != HOLE).map(|e| e.1).sum::<u64>().max(if snap.is_some() || !f.pack.is_empty() { f.size } else { 0 })).sum();
     if free_space(base)? < need {
         return Err(err(format!("Not enough space on the destination: {} MB needed.", need >> 20)));
     }
