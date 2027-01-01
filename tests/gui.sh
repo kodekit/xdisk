@@ -8,22 +8,15 @@ M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); mkdir -p "$
 hdiutil detach -quiet "$M"; M=$(hdiutil attach -nobrowse "$T/card.dmg" | grep -o '/Volumes/.*'); rm -rf "$M/Trip"; sync; hdiutil detach -quiet "$M"
 shot() { screencapture -x "$OUT/$1.png"; }
 ui() { osascript -e "tell application \"System Events\" to tell process \"xdisk\"" -e "$1" -e "end tell"; }
-# Press a button by its label; works wherever it is on screen.
-press() { osascript - "$1" <<'AS'
-on run argv
-  tell application "System Events" to tell process "xdisk"
-    repeat with e in (get entire contents of window 1)
-      try
-        if (role of e is "AXButton") and ((name of e as text) is (item 1 of argv) or (description of e as text) is (item 1 of argv)) then
-          perform action "AXPress" of e
-          return "pressed " & item 1 of argv
-        end if
-      end try
-    end repeat
-  end tell
-  error "no button " & item 1 of argv
-end run
-AS
+# Real mouse click at an offset from the window's top left; negative values count from the bottom right.
+click() { osascript -l JavaScript - "$1" "$2" <<'JS'
+ObjC.import('CoreGraphics');
+function run(a) {
+  const w = Application('System Events').processes.byName('xdisk').windows[0], p = w.position(), s = w.size();
+  const at = (v, i) => p[i] + (v < 0 ? s[i] + v : v), pt = $.CGPointMake(at(+a[0], 0), at(+a[1], 1));
+  for (const t of [5, 1, 2]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), t, pt, 0)); delay(0.15); }
+}
+JS
 }
 APP=dist/xdisk.app/Contents/MacOS/xdisk
 "$APP" & P=$!; sleep 6; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; shot 1-welcome
@@ -32,9 +25,9 @@ ui 'select row 3 of outline 1 of scroll area 1 of group 1 of splitter group 1 of
 kill $P; sleep 1
 "$APP" --scan "$T/card.dmg" & P=$!; sleep 9
 ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui 'set size of window 1 to {1180, 700}'; sleep 1
-ui 'click at {390, 451}'; sleep 4; shot 3-results
+click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
-press 'Select All Shown'; sleep 1; press 'Recover…'; sleep 3
+click 326 -22; sleep 1; click -58 -22; sleep 3
 mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; ui 'key code 36'; sleep 2; shot 4-choose; ui 'key code 36'; sleep 6; shot 5-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'; sleep 2; shot 6-dark
