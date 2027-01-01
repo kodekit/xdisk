@@ -26,7 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: sw_vers; uname -m; app/build.sh
       # Tests run the engine exactly as shipped inside the app.
-      - run: XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py
+      - env: {KEEP: kept}
+        run: mkdir kept; python3 tests/corpus.py kept/corpus; XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py
       - if: success() || failure()
         run: tests/gui.sh shots
       - if: success() || failure()
@@ -36,3 +37,4 @@ jobs:
           path: |
             dist/*.dmg
             shots
+            kept

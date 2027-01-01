@@ -14,10 +14,11 @@ def attach(img, *a):
     disk = min((e["dev-entry"] for e in p), key=lambda d: (len(d), d))
     return disk, next((e["mount-point"] for e in p if e.get("mount-point")), None)
 def detach(disk):
-    for i in range(8):
-        if subprocess.run(["hdiutil", "detach", disk], capture_output=True).returncode == 0: return
+    # Spotlight may hold a fresh volume for a moment.
+    for i in range(30):
+        if subprocess.run(["hdiutil", "detach", *(["-force"] if i > 10 else []), disk], capture_output=True).returncode == 0: return
         time.sleep(1)
-    sh("hdiutil", "detach", "-force", disk)
+    sys.exit(f"cannot detach {disk}")
 def image(fs, mb=160):
     p = os.path.join(TMP, "disk.dmg")
     sh("hdiutil", "create", "-size", f"{mb}m", "-fs", fs, "-volname", "TESTVOL", "-layout", "GPTSPUD", p); return p
@@ -59,7 +60,7 @@ def fat(): volume("MS-DOS FAT32", "FAT32")
 
 def encrypted():
     img = image("APFS", 200); d, m = attach(img); c = plistlib.loads(sh("diskutil", "info", "-plist", m).encode())["APFSContainerReference"]
-    subprocess.run(["diskutil", "apfs", "addVolume", c, "APFS", "Secret", "-stdinpassphrase"], input=b"pass1234", check=True, capture_output=True); detach(d)
+    subprocess.run(["diskutil", "apfs", "addVolume", c, "APFS", "Secret", "-passphrase", "pass1234"], check=True); detach(d)
     _, _, ev = scan(img, "--quick"); notes = [e["text"] for e in ev if e["t"] == "note"]
     check("encrypted APFS volume is explained", any("Secret" in n and "encrypted" in n for n in notes), notes)
 

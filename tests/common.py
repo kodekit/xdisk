@@ -1,4 +1,4 @@
-import csv, glob, hashlib, json, os, subprocess, sys, tempfile, shutil
+import csv, glob, hashlib, json, os, subprocess, sys, tempfile, shutil, unicodedata
 ENGINE = os.environ.get("XDISK_ENGINE") or os.path.join(os.path.dirname(__file__), "../engine/target/release/xdisk-engine")
 TMP = os.environ.get("XDISK_TMP") or tempfile.mkdtemp(prefix="xdisk-test-")
 
@@ -38,7 +38,8 @@ def check(name, cond, info=""):
 
 def named_as(want, rel):
     # FAT overwrites the first letter of a deleted name; without a long-name entry it is lost.
-    have = os.path.basename(rel)
+    # HFS+ stores decomposed Unicode.
+    have, want = (unicodedata.normalize("NFC", x) for x in (os.path.basename(rel), want))
     return have == want or have == "_" + want[1:]
 
 def compare(title, want, img, *args, states=("deleted", "lost"), named=True, allow=()):
@@ -50,6 +51,8 @@ def compare(title, want, img, *args, states=("deleted", "lost"), named=True, all
     for rel, h in (hashes(root) if root else {}).items(): got.setdefault(h, []).append(rel)
     ok = lambda n, h: h in got and (not named or any(named_as(n, g) for g in got[h]))
     miss = [n for n, h in want.items() if not ok(n, h) and not any(a in n for a in allow)]
+    if miss and os.environ.get("KEEP"):
+        os.makedirs(os.environ["KEEP"], exist_ok=True); shutil.copy(img, os.path.join(os.environ["KEEP"], title.replace(" ", "-") + ".img"))
     check(f"{title}: {len(want) - len(miss)}/{len(want)} recovered byte-exact", not miss, f"missing {miss}")
     return files, ev, rep
 
