@@ -22,7 +22,7 @@ plutil -lint "$APP/Contents/Info.plist"
 for f in xdisk-engine xdisk; do codesign --force --options runtime --sign "${SIGN_ID:--}" "$APP/Contents/MacOS/$f"; done
 codesign --force --options runtime --sign "${SIGN_ID:--}" "$APP"
 codesign --verify --deep --strict "$APP"
-lipo -archs "$APP/Contents/MacOS/xdisk" "$APP/Contents/MacOS/xdisk-engine"
+for f in "$APP"/Contents/MacOS/*; do lipo "$f" -verify_arch x86_64 arm64; done
 STAGE=$(mktemp -d); cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname "xdisk $VERSION" -srcfolder "$STAGE" -format UDZO "dist/xdisk-$VERSION.dmg"
 rm -rf "$STAGE"
