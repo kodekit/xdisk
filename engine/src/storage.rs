@@ -21,6 +21,10 @@ struct Node {
 
 /// One device or image, by path or `fd:N`. Images are unpacked on the fly.
 pub fn device(spec: &str) -> io::Result<Disk> {
+    if spec.starts_with("ssh://") {
+        let (d, file) = crate::ssh::open(spec)?;
+        return if file { crate::vdisk::open(d, None) } else { Ok(d) };
+    }
     let path = std::path::Path::new(spec);
     if path.is_dir() {
         if let Some(d) = crate::vdisk::bundle(path) {

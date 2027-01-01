@@ -21,9 +21,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg p7zip-full mtools ntfs-3g dosfstools mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs
+          sudo apt-get install -y ffmpeg p7zip-full mtools ntfs-3g dosfstools mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs qemu-utils ewf-tools openssh-server samba cifs-utils nfs-kernel-server
           sudo apt-get install -y linux-modules-extra-$(uname -r) || true
-          for m in raid456 raid10 raid1 raid0 linear dm_mod dm_thin_pool dm_raid btrfs xfs; do sudo modprobe $m || echo "no $m"; done
+          for m in raid456 raid10 raid1 raid0 linear dm_mod dm_thin_pool dm_raid btrfs xfs cifs nfs nfsd; do sudo modprobe $m || echo "no $m"; done
       - id: build
         run: cargo build --release --locked --manifest-path engine/Cargo.toml
       - run: sudo -E python3 tests/volumes.py
@@ -31,6 +31,10 @@ jobs:
       - run: sudo -E python3 tests/raid.py
         if: always() && steps.build.outcome == 'success'
       - run: sudo -E SHOW=1 python3 tests/storage.py
+        if: always() && steps.build.outcome == 'success'
+      - run: sudo -E python3 tests/images.py
+        if: always() && steps.build.outcome == 'success'
+      - run: sudo -E python3 tests/network.py
         if: always() && steps.build.outcome == 'success'
   engine-macos:
     strategy:

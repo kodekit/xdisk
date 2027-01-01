@@ -89,7 +89,7 @@ def shr():
         dev, name = f"/dev/md/x{os.getpid()}", f"shr{os.getpid()}"
         sh("mdadm", "--create", dev, "--run", "--assume-clean", "--level=5", "--raid-devices=3", "--chunk=64", *(d + "p3" for d in devs))
         sh("vgcreate", name, dev); sh("lvcreate", "-y", "-l", "100%FREE", "-n", "volume_1", name)
-        use(f"/dev/{name}/volume_1", kind); sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs)
-        compare(f"NAS stack (RAID 5, LVM, {kind}) without a disk", H, [imgs[2], imgs[0]], "--quick")
+        use(f"/dev/{name}/volume_1", kind); want = still_on_disk(H, src, f"/dev/{name}/volume_1"); sh("vgchange", "-an", name); sh("mdadm", "--stop", dev); done(imgs, devs)
+        check(f"{kind} test is meaningful", len(want) >= 25, set(H) - set(want)); compare(f"NAS stack (RAID 5, LVM, {kind}) without a disk", want, [imgs[2], imgs[0]], "--quick")
 
 main([raid0, raid1, raid4, raid5, raid6, raid6ddf, raid10, wiped, stale, linear, striped, lvraid, thin, removed, shr], __file__)

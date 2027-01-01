@@ -53,6 +53,9 @@ pub struct FileRec {
     /// Contents that are stored compressed: how to make them from the extents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pack: Vec<Piece>,
+    /// For files that still exist elsewhere: where, below the session's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     /// Bytes known to be missing from the map.
     #[serde(default, skip_serializing_if = "is_none")]
     pub gap: u64,
@@ -87,6 +90,7 @@ impl FileRec {
             inline: None,
             blocked: None,
             pack: vec![],
+            at: None,
             gap: 0,
         }
     }

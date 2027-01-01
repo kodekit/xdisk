@@ -9,6 +9,7 @@ mod recover;
 mod scan;
 mod snapshot;
 mod source;
+mod ssh;
 mod storage;
 mod util;
 mod vdisk;
@@ -28,9 +29,14 @@ const USAGE: &str = "xdisk-engine: read-only file recovery
   list     --session FILE
   recover  --session FILE --source SRC --dest DIR [--ids 1,2 | --ids-file FILE] [--flat] [--device diskN]
   image    --source SRC --out FILE [--device diskN]
+  share    --source FOLDER --session FILE     recycle bins and snapshots of a mounted share
+  remote   --source ssh://user@host           list a NAS's disks
   snapdiff --snapshot DIR --live DIR --session FILE [--sub Users]
 
-SRC is a device (/dev/rdisk4), an image file, or fd:N. The source is never written to.
+SRC is a device (/dev/rdisk4), an image (raw, dmg, vmdk, vhd, vhdx, vdi, qcow2, E01, sparse
+bundle), a disk of a NAS (ssh://user@host/dev/md0), or fd:N. It is never written to.
+For SSH, keys and the terminal prompt work as usual; XDISK_SSH_PASSWORD gives the password
+for signing in and for sudo.
 Give --source once per disk for RAID and LVM: Linux arrays assemble themselves, others are
 worked out from their contents. --raid level,layout,stripe,order[,+start] sets them by hand
 (raid5,ls,64K,0/1/-/2 has its third disk missing); --raid none keeps the disks apart.
@@ -48,6 +54,9 @@ fn main() {
             libc::signal(s, on_signal as *const () as libc::sighandler_t);
         }
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    if ssh::askpass() {
+        return;
     }
     if let Err(e) = run() {
         let msg = match e.raw_os_error() {
@@ -78,7 +87,7 @@ fn run() -> io::Result<()> {
     // Disks the destination must not be on.
     let devices: Vec<&str> = match opt("device") {
         Some(d) => d.split(',').collect(),
-        None => sources.iter().map(String::as_str).filter(|s| !s.starts_with("fd") && !s.contains("://")).collect(),
+        None => sources.iter().map(String::as_str).filter(|s| !s.starts_with("fd")).collect(),
     };
     let sources: &[String] = &sources;
     match cmd.as_str() {
@@ -156,6 +165,8 @@ fn run() -> io::Result<()> {
             image::run(get("source")?, out)?;
         }
         "snapdiff" => snapshot::run(get("snapshot")?, get("live")?, opt("sub").unwrap_or("Users"), get("session")?)?,
+        "share" => snapshot::share(get("source")?, get("session")?)?,
+        "remote" => ssh::list(get("source")?)?,
         "version" => println!("{}", env!("CARGO_PKG_VERSION")),
         _ => eprintln!("{USAGE}"),
     }

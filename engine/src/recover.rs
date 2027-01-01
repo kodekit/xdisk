@@ -199,7 +199,7 @@ fn one(src: Option<&Source>, snap: Option<&Path>, f: &FileRec, root: &Path, flat
         let rd: &dyn Rd = match (src, snap) {
             (_, Some(m)) => {
                 // Snapshot files are ordinary files on a read-only mount.
-                let p = m.join(&f.path).join(&f.name);
+                let p = f.at.as_ref().map_or_else(|| m.join(&f.path).join(&f.name), |a| m.join(a));
                 if fs::symlink_metadata(&p)?.file_type().is_file() {
                     if f.size == 0 {
                         return Ok((0, Check::Unknown));
@@ -305,7 +305,9 @@ pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
         Ok(s)
     };
     let mount = {
-        let c = std::ffi::CString::new(dest)?;
+        // The folder may not exist yet.
+        let at = Path::new(dest).ancestors().find(|p| p.exists() && !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let c = std::ffi::CString::new(at.to_string_lossy().as_bytes())?;
         unsafe {
             let mut s: libc::statfs = std::mem::zeroed();
             if libc::statfs(c.as_ptr(), &mut s) != 0 {
@@ -313,7 +315,7 @@ pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
             }
             let from = std::ffi::CStr::from_ptr(s.f_mntfromname.as_ptr()).to_string_lossy().into_owned();
             if !from.contains("/dev/") {
-                return Ok(()); // network share
+                return guard_host(devices, &from);
             }
             from[from.find("/dev/").unwrap()..].to_string()
         }
@@ -347,8 +349,14 @@ pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
         slaves.iter().for_each(|s| below(s, out, depth + 1));
     }
     let mut a = HashSet::new();
-    let at = Path::new(dest).ancestors().find(|p| p.exists()).unwrap_or(Path::new("."));
+    let at = Path::new(dest).ancestors().find(|p| p.exists() && !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     disks(fs::metadata(at)?.dev(), &mut a, 0);
+    let at = fs::canonicalize(at)?;
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let on = mounts.lines().filter_map(|l| l.split_once(' ')).filter(|(_, r)| at.starts_with(r.split(' ').next().unwrap_or("").replace("\\040", " "))).max_by_key(|(_, r)| r.find(' '));
+    if let Some((from, _)) = on {
+        guard_host(devices, from)?;
+    }
     let mut b = HashSet::new();
     for d in devices {
         let Ok(m) = fs::metadata(d) else { continue };
@@ -357,6 +365,19 @@ pub fn guard_dest(devices: &[&str], dest: &str) -> io::Result<()> {
         }
     }
     if a.intersection(&b).next().is_some() {
+        return Err(err(SAME_DISK));
+    }
+    Ok(())
+}
+/// A share of the very NAS whose disks are being read over SSH.
+fn guard_host(devices: &[&str], mount: &str) -> io::Result<()> {
+    // //user@host/share, host:/path, [v6]:/path
+    let host = match mount.trim_start_matches("smb:").trim_start_matches("afp:").strip_prefix("//") {
+        Some(r) => r.split('/').next().unwrap_or("").rsplit('@').next().unwrap_or(""),
+        None => mount.split_once(":/").map_or("", |x| x.0),
+    };
+    let host = host.trim_matches(['[', ']']).split("._").next().unwrap_or("");
+    if !host.is_empty() && devices.iter().filter_map(|d| crate::ssh::parse(d).ok()).any(|t| crate::ssh::same_host(&t.host, host)) {
         return Err(err(SAME_DISK));
     }
     Ok(())
