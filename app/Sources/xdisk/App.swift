@@ -1,0 +1,182 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum Page: Hashable {
+    case disk(Disk), snapshots, session(SavedSession)
+}
+
+@MainActor @Observable
+final class AppModel {
+    var disks: [Disk] = []
+    var sessions: [SavedSession] = []
+    var page: Page? { didSet { if page != oldValue { leaveScan() } } }
+    var scan: ScanModel?
+    var error: String?
+    var loaded = false
+
+    func reload() async {
+        disks = await Disk.all()
+        sessions = Sessions.all()
+        loaded = true
+        if case .disk(let d)? = page, scan == nil { page = disks.first { $0.id == d.id }.map(Page.disk) }
+    }
+    private func leaveScan() {
+        if let scan, scan.busy { scan.stop() }
+        scan = nil
+        if case .session(let s)? = page {
+            let m = ScanModel(saved: s)
+            scan = m
+            m.loadSaved()
+        }
+    }
+    func scan(disk: Disk, quick: Bool) {
+        attempt { let m = ScanModel(source: try await .device(disk.id, title: disk.name)); m.scan(quick: quick); return m }
+    }
+    func scan(image url: URL, quick: Bool = false) {
+        page = nil
+        attempt { let m = ScanModel(source: try await .image(url)); m.scan(quick: quick); return m }
+    }
+    func compare(_ s: Snapshot) {
+        attempt { let m = ScanModel(source: try await s.mount(), snapshot: true); m.compareSnapshot(); return m }
+    }
+    private func attempt(_ f: @escaping () async throws -> ScanModel) {
+        Task {
+            do { scan = try await f() } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        }
+    }
+    func closeScan() {
+        scan = nil
+        if case .session? = page { page = nil }
+        sessions = Sessions.all()
+    }
+    func openImagePanel() {
+        let p = NSOpenPanel()
+        p.message = "Choose a disk image (.dmg, .img, .dd, .raw, .iso\u{2026})"
+        p.prompt = "Scan"
+        p.treatsFilePackagesAsDirectories = false
+        if p.runModal() == .OK, let u = p.url { scan(image: u) }
+    }
+}
+
+@main
+struct XdiskApp: App {
+    @State private var model = AppModel()
+    init() {
+        // Running outside a signed-in bundle (or from Terminal) still shows a normal app.
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
+    var body: some Scene {
+        Window("xdisk", id: "main") {
+            MainView()
+                .environment(model)
+                .frame(minWidth: 940, minHeight: 560)
+                .task {
+                    await model.reload()
+                    // `xdisk --scan image.dmg` starts a scan straight away.
+                    let a = CommandLine.arguments
+                    if let i = a.firstIndex(of: "--scan"), i + 1 < a.count { model.scan(image: URL(fileURLWithPath: a[i + 1])) }
+                }
+        }
+        .defaultSize(width: 1180, height: 740)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open Disk Image\u{2026}") { model.openImagePanel() }.keyboardShortcut("o")
+                Button("Refresh Disks") { Task { await model.reload() } }.keyboardShortcut("r")
+            }
+        }
+    }
+}
+
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+    @State private var leaving: Page??
+
+    /// Changing page during a scan would end it, so ask first.
+    private var selection: Binding<Page?> {
+        Binding { model.page } set: { new in
+            if model.scan?.busy == true, model.scan?.isSnapshot == false, new != model.page { leaving = .some(new) } else { model.page = new }
+        }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            List(selection: selection) {
+                Section("Disks") {
+                    ForEach(model.disks) { d in
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(d.name).lineLimit(1)
+                                Text(d.size.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName: d.symbol) }
+                        .tag(Page.disk(d))
+                    }
+                }
+                Section("This Mac") {
+                    Label("Snapshots", systemImage: "clock.arrow.circlepath").tag(Page.snapshots)
+                }
+                if !model.sessions.isEmpty {
+                    Section("Saved Scans") {
+                        ForEach(model.sessions) { s in
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(s.title).lineLimit(1)
+                                    Text("\(s.date.formatted(date: .abbreviated, time: .shortened)), \(s.head.files) files").font(.caption).foregroundStyle(.secondary)
+                                }
+                            } icon: { Image(systemName: "doc.text.magnifyingglass") }
+                            .tag(Page.session(s))
+                            .contextMenu {
+                                Button("Move to Trash") {
+                                    if model.page == .session(s) { model.page = nil }
+                                    try? FileManager.default.trashItem(at: s.url, resultingItemURL: nil)
+                                    model.sessions = Sessions.all()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+            .toolbar {
+                Button("Open Disk Image", systemImage: "plus") { model.openImagePanel() }.help("Scan a disk image")
+                Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.reload() } }.help("Look for disks again")
+            }
+        } detail: {
+            if let scan = model.scan {
+                ResultsView(scan: scan)
+            } else {
+                switch model.page {
+                case .disk(let d)?: DiskView(disk: d)
+                case .snapshots?: SnapshotsView()
+                default: Welcome()
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let u = urls.first, model.scan?.busy != true else { return false }
+            model.scan(image: u)
+            return true
+        }
+        .alert("xdisk", isPresented: .constant(model.error != nil)) {
+            Button("OK") { model.error = nil }
+        } message: { Text(model.error ?? "") }
+        .confirmationDialog("Stop this scan?", isPresented: .constant(leaving != nil)) {
+            Button("Stop Scan") { let p = leaving; leaving = nil; if let p { model.page = p } }
+            Button("Keep Scanning", role: .cancel) { leaving = nil }
+        } message: { Text("To keep what has been found so far, press Stop in the scan first.") }
+    }
+}
+
+struct Welcome: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        ContentUnavailableView {
+            Label("Choose where the files were", systemImage: "externaldrive.badge.questionmark")
+        } description: {
+            Text("Pick a disk on the left, or drop a disk image here.\nFor files deleted from this Mac\u{2019}s own disk, start with Snapshots.\n\nUntil the files are back, avoid using the disk they were on.")
+        } actions: {
+            Button("Open Disk Image\u{2026}") { model.openImagePanel() }
+        }
+    }
+}

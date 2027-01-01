@@ -15,14 +15,24 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y mtools ntfs-3g dosfstools ffmpeg p7zip-full
       - run: cd engine && cargo test --locked && cargo build --release --locked
       - run: sudo python3 tests/linux.py
-  engine-macos:
+  macos:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-26-intel, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: uname -m && sw_vers && cd engine && cargo build --release --locked
-      - run: python3 tests/macos.py
+      - run: sw_vers; uname -m; app/build.sh
+      # Tests run the engine exactly as shipped inside the app.
+      - run: XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py
+      - if: success() || failure()
+        run: tests/gui.sh shots
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xdisk-${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            shots

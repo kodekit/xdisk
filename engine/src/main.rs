@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 
 const USAGE: &str = "xdisk-engine: read-only file recovery
 
-  scan     --source SRC --session FILE [--quick] [--full]
+  scan     --source SRC --session FILE [--quick] [--full] [--name LABEL]
   list     --session FILE
   recover  --session FILE --source SRC --dest DIR [--ids 1,2 | --ids-file FILE] [--flat] [--device diskN]
   image    --source SRC --out FILE [--device diskN]
@@ -79,7 +79,7 @@ fn run() -> io::Result<()> {
             }
             let mut h = Header {
                 xdisk: 1,
-                source: opt("device").unwrap_or(spec).into(),
+                source: opt("name").or(opt("device")).unwrap_or(spec).into(),
                 size: src.len(),
                 print,
                 created: scan::now(),

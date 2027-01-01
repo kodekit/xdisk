@@ -7,16 +7,10 @@ jobs:
     steps:
       - run: |
           set +e -x
-          sw_vers; swift --version; system_profiler SPiBridgeDataType | head; df /System/Volumes/Data
-          tmutil localsnapshot; diskutil apfs listSnapshots -plist /System/Volumes/Data | head -40
-          S=$(tmutil listlocalsnapshots /System/Volumes/Data | grep com.apple | tail -1); mkdir /tmp/sn
-          /sbin/mount_apfs -o ro,nobrowse -s "$S" /System/Volumes/Data /tmp/sn; echo "user mount rc=$?"; ls /tmp/sn | head -3
-          umount /tmp/sn; echo "umount rc=$?"
-          diskutil list -plist | head -80
-          diskutil info -plist /System/Volumes/Data
-          screencapture -x /tmp/s.png; echo "sc rc=$?"; ls -l /tmp/s.png
-          osascript -e 'tell application "System Events" to get name of every process whose visible is true'; echo "ax rc=$?"
-          osascript -e 'tell application "System Events" to get name of every window of process "Finder"'; echo "ax2 rc=$?"
-          man authopen | head -60
-      - uses: actions/upload-artifact@v4
-        with: {name: probe, path: /tmp/s.png}
+          sudo tmutil localsnapshot; echo rc=$?
+          diskutil apfs listSnapshots -plist /
+          S=$(diskutil apfs listSnapshots / | grep -o 'com.apple.os.update-[A-F0-9a-z]*' | head -1); mkdir /tmp/sn
+          /sbin/mount_apfs -o ro,nobrowse -s "$S" / /tmp/sn; echo "user rc=$?"; mount | grep sn; ls /tmp/sn | head; umount /tmp/sn; echo umount=$?
+          sudo /sbin/mount_apfs -o ro,nobrowse -s "$S" / /tmp/sn; echo "root rc=$?"; umount /tmp/sn; echo umount=$?; diskutil unmount /tmp/sn
+          csrutil status
+          ls /System/Library/Filesystems/apfs.fs/Contents/Resources
