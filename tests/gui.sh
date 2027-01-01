@@ -20,23 +20,8 @@ function run(a) {
 JS
 }
 # Clicks a control by its title, wherever it is.
-press() { osascript -l JavaScript - "$1" <<'JS'
-ObjC.import('CoreGraphics');
-function run(a) {
-  const w = Application('System Events').processes.byName('xdisk').windows[0];
-  for (let t = 0; t < 10; t++) {
-    for (const e of w.entireContents()) try {
-      if (!['AXButton', 'AXCheckBox', 'AXTextField'].includes(e.role()) || ![e.title(), e.description()].includes(a[0])) continue;
-      const p = e.position(), s = e.size(), pt = $.CGPointMake(p[0] + s[0] / 2, p[1] + s[1] / 2);
-      for (const k of [5, 1, 2]) { $.CGEventPost(0, $.CGEventCreateMouseEvent($(), k, pt, 0)); delay(0.15); }
-      return 'pressed ' + a[0];
-    } catch (x) {}
-    delay(1);
-  }
-  return 'NOT FOUND: ' + a[0];
-}
-JS
-}
+swiftc -O tests/press.swift -o "$T/press"
+press() { "$T/press" $P "$1"; }
 # The ARM runner has a 1024-point screen, like a 13-inch MacBook set to larger text.
 SW=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.frame.size.width'); W=$((${SW%.*} < 1220 ? 984 : 1180)); echo "screen $SW, window $W"
 APP=dist/xdisk.app/Contents/MacOS/xdisk
@@ -75,7 +60,7 @@ press Check; sleep 8; shot 7-raid
 press Scan; sleep 10; shot 8-raid-results
 press "Select All Shown"; sleep 1; press "Recover…"; sleep 6; shot 9-raid-recovered
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
-press Close; sleep 1; press Back; sleep 1; click 80 -300; sleep 1; shot 10-network
+press Close; sleep 1; press Back; sleep 1; press 'Network & NAS'; sleep 2; shot 10-network
 kill $P
 python3 - "$T" <<'PY'
 import sys; sys.path.insert(0, "tests")
