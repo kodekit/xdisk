@@ -30,10 +30,11 @@ ui 'set frontmost to true'; ui 'set position of window 1 to {20, 40}'; ui "set s
 click 370 411; sleep 4; shot 3-results
 # Recover everything through the real dialogs, then compare with the originals.
 click 326 -22; sleep 1; click -58 -22
-for i in $(seq 15); do [ "$(ui 'count of sheets of window 1')" = 1 ] && break; sleep 1; done; echo "folder panel after ${i}s"; shot 4a-panel
-[ "$i" = 15 ] && sample $P 1 -file "$OUT/hang.txt" >/dev/null
+# macOS can take most of a minute to start its panel service for the first time on the Intel runner, for any app.
+for i in $(seq 90); do [ "$(ui 'count of sheets of window 1' 2>/dev/null)" = 1 ] && break; sleep 1; done; echo "folder panel after ${i}s"; shot 4a-panel
+[ "$i" = 90 ] && sample $P 1 -file "$OUT/hang.txt" >/dev/null
+sleep 2
 mkdir "$T/back"; ui 'keystroke "g" using {command down, shift down}'; sleep 2; ui "keystroke \"$T/back\""; sleep 2; shot 4b-path; ui 'key code 36'; sleep 2; shot 4c-chosen; ui 'key code 36'; sleep 6; shot 5-recovered
-ui 'get {size, position} of window 1'; ui 'get name of every window'; find ~/Documents ~/Desktop ~/Downloads -maxdepth 2 -name '*ecover*' 2>/dev/null
 kill -0 $P && echo "app alive" || { echo "APP CRASHED"; exit 1; }
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true'; sleep 2; shot 6-dark
 kill $P

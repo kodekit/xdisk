@@ -59,7 +59,7 @@ final class AppModel {
 }
 
 extension NSSavePanel {
-    /// Shows the panel as a sheet. `runModal()` would block the main thread while the panel loads.
+    /// Shows the panel as a sheet, so the app keeps running while it is open.
     func pick() async -> URL? {
         guard let w = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) else { return await begin() == .OK ? url : nil }
         guard w.attachedSheet == nil else { return nil }
