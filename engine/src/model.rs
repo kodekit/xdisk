@@ -125,12 +125,12 @@ pub fn ext_of(name: &str) -> String {
 pub fn category(ext: &str) -> &'static str {
     match ext {
         "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" | "webp" | "psd" | "psb" | "cr2" | "cr3"
-        | "nef" | "arw" | "dng" | "raf" | "rw2" | "orf" | "pef" | "svg" | "ai" | "ico" | "icns" => "photo",
-        "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" | "mts" | "m2ts" | "ts" | "3gp" | "mpg" | "mpeg" | "wmv" | "flv" => "video",
-        "mp3" | "m4a" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" | "aac" | "wma" | "caf" => "audio",
+        | "nef" | "arw" | "dng" | "raf" | "rw2" | "orf" | "pef" | "svg" | "ai" | "ico" | "icns" | "jp2" | "jxl" => "photo",
+        "mp4" | "mov" | "m4v" | "avi" | "mkv" | "webm" | "mts" | "m2ts" | "ts" | "3gp" | "mpg" | "mpeg" | "wmv" | "flv" | "asf" => "video",
+        "mp3" | "m4a" | "wav" | "aif" | "aiff" | "flac" | "ogg" | "opus" | "aac" | "wma" | "caf" | "amr" | "mid" | "midi" => "audio",
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "rtf" | "txt" | "md" | "csv" | "pages"
-        | "numbers" | "key" | "epub" | "html" | "htm" | "xml" | "json" | "ole" => "document",
-        "zip" | "rar" | "7z" | "gz" | "bz2" | "xz" | "tar" | "dmg" | "iso" | "jar" | "apk" | "pkg" => "archive",
+        | "numbers" | "key" | "epub" | "html" | "htm" | "xml" | "json" | "ole" | "eml" | "mbox" | "vcf" | "ics" | "ps" | "djvu" | "log" => "document",
+        "zip" | "rar" | "7z" | "gz" | "bz2" | "xz" | "tar" | "dmg" | "iso" | "jar" | "apk" | "pkg" | "tgz" | "cab" | "deb" => "archive",
         _ => "other",
     }
 }

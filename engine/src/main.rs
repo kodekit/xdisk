@@ -1,5 +1,6 @@
 mod carve;
 mod detect;
+mod formats;
 mod fs;
 mod image;
 mod model;

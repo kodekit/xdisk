@@ -55,7 +55,7 @@ pub fn detect(s: &[u8]) -> Option<&'static str> {
         _ if s[4] == b'f' && has(s, 4, b"ftyp") && le32(s, 0) != 0 => "mp4",
         0 if has(s, 4, b"moov") || (has(s, 4, b"wide") && has(s, 12, b"mdat")) => "mp4",
         _ if s[4] == 0x47 && s.len() > 392 && s[196] == 0x47 && s[388] == 0x47 => "mts",
-        _ => return None,
+        _ => return crate::formats::detect(s),
     };
     Some(k)
 }
@@ -85,6 +85,26 @@ pub fn magic_ok(ext: &str, head: &[u8]) -> Option<bool> {
         "doc" | "xls" | "ppt" => &["ole", "rtf"],
         "rtf" => &["rtf"],
         "mts" | "m2ts" => &["mts"],
+        "ts" => &["ts", "mts"],
+        "gz" | "tgz" | "svgz" => &["gz"],
+        "bz2" | "tbz" | "tbz2" => &["bz2"],
+        "xz" | "txz" => &["xz"],
+        "tar" => &["tar"],
+        "exe" | "dll" | "sys" | "ocx" => &["pe"],
+        "ttf" | "otf" => &["ttf"],
+        "ttc" => &["ttc", "ttf"],
+        "woff" | "woff2" => &["woff"],
+        "wmv" | "wma" | "asf" => &["asf"],
+        "flv" => &["flv"],
+        "caf" => &["caf"],
+        "amr" => &["amr"],
+        "mid" | "midi" => &["mid"],
+        "djvu" => &["djvu"],
+        "glb" => &["glb"],
+        "jp2" | "jxl" => &["jp2"],
+        "evtx" => &["evtx"],
+        "pst" | "ost" => &["pst"],
+        "deb" => &["ar"],
         _ => return None,
     };
     Some(detect(head).is_some_and(|k| fam.contains(&k)))
@@ -116,7 +136,7 @@ pub fn validate(kind: &str, w: &Win) -> Option<Hit> {
         "sqlite" => sqlite(w),
         "ole" => ole(w),
         "rtf" => rtf(w),
-        _ => None,
+        _ => crate::formats::validate(kind, w),
     }
 }
 

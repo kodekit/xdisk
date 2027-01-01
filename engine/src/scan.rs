@@ -68,6 +68,11 @@ pub fn fingerprint(s: &Source) -> String {
     format!("{:08x}", crc32(&b))
 }
 
+fn fetch_before(src: &Source, base: u64, buf: &[u8], abs: u64) -> Vec<u8> {
+    let o = (abs - base) as usize;
+    if o >= 512 { buf[o - 512..o].to_vec() } else { src.get(abs - 512, 512) }
+}
+
 /// One piece of the source, seen as a disk of its own.
 pub struct View<'a> {
     pub src: &'a Source,
@@ -320,6 +325,16 @@ impl<'a> Scan<'a> {
             }
             if let Some(k) = carve::detect(s) {
                 self.carve(abs, k, st);
+            } else if crate::formats::is_text(s) {
+                // Text has no first bytes to go by: it starts where the sector before is
+                // something else, or the end of another file.
+                let prev = abs.saturating_sub(512);
+                if abs == 0 || prev < st.until || st.skip.end_of(prev).is_some() || {
+                    let p = fetch_before(src, base, buf, abs);
+                    p.last() == Some(&0) || !crate::formats::is_text(&p)
+                } {
+                    self.carve(abs, "text", st);
+                }
             }
         }
     }
@@ -338,7 +353,7 @@ impl<'a> Scan<'a> {
         };
         let mut best = try_it(&[first]);
         let mut ex = vec![first];
-        if gaps.len() > 1 && best.as_ref().is_none_or(|h| !h.complete) {
+        if kind != "text" && gaps.len() > 1 && best.as_ref().is_none_or(|h| !h.complete) {
             if let Some(h) = try_it(&gaps).filter(|h| h.complete) {
                 best = Some(h);
                 ex = gaps;
@@ -373,7 +388,7 @@ impl<'a> Scan<'a> {
             name = format!("{name} {}", h.label);
         }
         let mut f = FileRec::new(format!("{name}.{}", h.ext), h.ext.to_uppercase(), h.len, h.time.unwrap_or(0), State::Carved, "Found by content", ex);
-        f.chance = if h.complete { Chance::High } else { Chance::Low };
+        f.chance = if !h.complete { Chance::Low } else if kind == "text" { Chance::Medium } else { Chance::High };
         f.why = match f.extents.len() {
             n if n > 1 && h.complete => format!("{}; rejoined from {n} fragments", h.note),
             _ => h.note.into(),
