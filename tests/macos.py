@@ -25,9 +25,15 @@ def detach(disk):
         if subprocess.run(["hdiutil", "detach", *(["-force"] if i > 10 else []), disk], capture_output=True).returncode == 0: return
         time.sleep(1)
     sys.exit(f"cannot detach {disk}")
+def create(*a):
+    for i in range(6):
+        r = subprocess.run(["hdiutil", "create", *a], capture_output=True, text=True)
+        if r.returncode == 0: return
+        print("  hdiutil create:", r.stderr.strip()); time.sleep(5)
+    r.check_returncode()
 def image(fs, mb=160):
     p = os.path.join(TMP, "disk.dmg")
-    sh("hdiutil", "create", "-size", f"{mb}m", "-fs", fs, "-volname", "TESTVOL", "-layout", "GPTSPUD", p); return p
+    create("-size", f"{mb}m", "-fs", fs, "-volname", "TESTVOL", "-layout", "GPTSPUD", p); return p
 
 def volume(fs, kind):
     img = image(fs); d, m = attach(img)
@@ -89,7 +95,7 @@ def array():
     img = TMP + "/a.dmg"; rnd = random.Random(1); os.makedirs(TMP + "/live")
     for i in range(300): corpus.png(f"{TMP}/live/{i}.png", rnd.randrange(8, 120), rnd.randrange(8, 120), rnd)
     for fs in ("APFS", "HFS+J", "ExFAT"):
-        sh("hdiutil", "create", "-size", "100m", "-fs", fs, "-volname", "ARRAY", "-layout", "GPTSPUD", img); d, m = attach(img)
+        create("-size", "100m", "-fs", fs, "-volname", "ARRAY", "-layout", "GPTSPUD", img); d, m = attach(img)
         shutil.copytree(TMP + "/live", m + "/Live"); shutil.copytree(src, m + "/Trip"); os.sync(); detach(d); sh("hdiutil", "convert", img, "-format", "UDTO", "-o", TMP + "/a"); data = open(TMP + "/a.cdr", "rb").read(); paths = []
         for i, p in enumerate(stripe(data, 5, "ls", 65536, 4)):
             if i != 1: paths.append(f"{TMP}/m{i}"); open(paths[-1], "wb").write(p)

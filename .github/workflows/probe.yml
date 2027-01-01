@@ -9,7 +9,7 @@ jobs:
       - run: app/build.sh >/dev/null 2>&1; ls dist
       - run: |
           for i in 1 2 4; do dd if=/dev/zero of="/tmp/disk $i.img" bs=1m count=4 2>/dev/null; done
-          go() { n=$1; shift; for k in 1 2 3 4 5 6 7 8; do dist/xdisk.app/Contents/MacOS/xdisk "$@" 2>/dev/null & P=$!; w=0; for s in $(seq 14); do sleep 1; w=$(osascript -e 'tell application "System Events" to count windows of process "xdisk"' 2>/dev/null); [ "${w:-0}" -gt 0 ] && break; done; echo "$n launch $k: windows=$w after ${s}s"; kill $P; wait $P 2>/dev/null; sleep 1; done; }
+          go() { n=$1; shift; for k in 1 2 3 4 5 6 7 8; do dist/xdisk.app/Contents/MacOS/xdisk "$@" 2>/dev/null & P=$!; w=0; for s in $(seq 14); do sleep 1; w=$(osascript -e 'tell application "System Events" to count windows of process "xdisk"' 2>/dev/null || true); [ "${w:-0}" -gt 0 ] && break; done; echo "$n launch $k: windows=$w after ${s}s"; kill $P; wait $P 2>/dev/null || true; sleep 1; done; }
           go plain
           go raid -RecoverTo /tmp --raid "/tmp/disk 1.img" "/tmp/disk 2.img" "/tmp/disk 4.img"
           go noopen -NSTreatUnknownArgumentsAsOpen NO -RecoverTo /tmp --raid "/tmp/disk 1.img" "/tmp/disk 2.img" "/tmp/disk 4.img"

@@ -78,13 +78,13 @@ def smb():
     r, m, c = TMP + "/nas", TMP + "/mnt", TMP + "/smb"; server_tree(r); [os.makedirs(x) for x in (m, c)]; sh("chmod", "-R", "a+rwX", r)
     open(c + "/conf", "w").write(f"[global]\nserver role = standalone\nmap to guest = bad user\nguest account = root\nsmb ports = 4455\nbind interfaces only = yes\ninterfaces = lo\nlock directory = {c}\nstate directory = {c}\ncache directory = {c}\npid directory = {c}\nprivate dir = {c}\nncalrpc dir = {c}\nlog file = {c}/log\n"
         f"[nas]\npath = {r}\nguest ok = yes\nread only = no\nforce user = root\nveto files =\nhide dot files = no\nvfs objects = recycle\nrecycle:repository = .recycle\nrecycle:keeptree = yes\nrecycle:versions = yes\n")
-    p = subprocess.Popen(["smbd", "-F", "--no-process-group", "-d", "3", "-s", c + "/conf"], start_new_session=True)
+    p = subprocess.Popen(["smbd", "-F", "--no-process-group", "-s", c + "/conf"], start_new_session=True, stdin=subprocess.PIPE)  # it quits when stdin ends
     for _ in range(60):
         with socket.socket() as k:
             k.settimeout(1)
             if k.connect_ex(("127.0.0.1", 4455)) == 0: break
         time.sleep(.5)
-    else: print("smbd did not start:", p.poll(), subprocess.run(f"tail -n 60 {c}/log* ; dmesg | grep -i smbd | tail -5", shell=True, capture_output=True, text=True))
+    else: print("smbd did not start:", p.poll(), subprocess.run(f"tail -n 40 {c}/log*", shell=True, capture_output=True, text=True))
     try:
         sh("mount", "-t", "cifs", "//127.0.0.1/nas", m, "-o", "guest,port=4455,vers=3.0,mapposix")
         try:

@@ -125,6 +125,7 @@ def snapshot():
 
 def bad_sectors():
     """Real I/O errors: only the unreadable sectors may be lost."""
+    if b"ld-linux" not in open(ENGINE, "rb").read(4096): return print("  skipped: a static program does not load the library that simulates them")
     so = TMP + "/bad.so"; sh("cc", "-shared", "-fPIC", "-o", so, os.path.join(os.path.dirname(__file__), "badsectors.c"), "-ldl")
     img = raw(TMP + "/sick.img", 24); data = bytearray(random.Random(4).randbytes(24 << 20)); open(img, "wb").write(data)
     env = {**os.environ, "LD_PRELOAD": so}; out = TMP + "/copy.img"
