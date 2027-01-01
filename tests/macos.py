@@ -28,6 +28,7 @@ def volume(fs, kind):
     shutil.copytree(src, m + "/Trip/Inner"); shutil.copy(src + "/photo.jpg", m + "/alive.jpg"); os.sync(); detach(d)
     d, m = attach(img); shutil.rmtree(m + "/Trip"); os.sync(); detach(d)
     shutil.copy(img, img + ".keep")
+    if kind == "APFS": shutil.copy(img, TMP + "/wiped.img")
     want = still_on_disk(H, src, img); print(f"  {kind}: {len(want)}/{len(H)} deleted files physically still on disk")
     check(f"{kind} test is meaningful", len(want) >= 15)
     if kind == "APFS":
@@ -62,7 +63,16 @@ def volume(fs, kind):
     # Elsewhere the folder records may be gone; files with a signature must still be found.
     else: compare(f"{kind} after reformat", {n: h for n, h in want.items() if not n.endswith((".txt", ".bin"))}, img, states=("deleted", "lost", "carved"), named=False)
 
-def apfs(): volume("APFS", "APFS")
+
+def apfs():
+    volume("APFS", "APFS")
+    # The same deletion with the partition table, then every superblock, destroyed.
+    img = TMP + "/wiped.img"
+    want = still_on_disk(H, src, img); d = bytearray(open(img, "rb").read()); d[:20480] = d[-20480:] = bytes(20480)
+    open(img, "wb").write(d); compare("APFS, partition table wiped", want, img)
+    for o in range(20480, len(d), 4096):
+        if d[o + 32:o + 36] == b"NXSB": d[o:o + 4096] = bytes(4096)
+    open(img, "wb").write(d); compare("APFS, every superblock wiped", want, img)
 def hfs(): volume("HFS+J", "HFS+")
 def exfat(): volume("ExFAT", "exFAT")
 def fat(): volume("MS-DOS FAT32", "FAT32")
