@@ -107,6 +107,7 @@ def ntfs():
 
     # --- wrong source is refused
     fs_, s, _ = scan(img, "--quick"); ev = engine("recover", "--session", s, "--source", TMP + "/carve.img", "--dest", TMP + "/no", ok=False)
+    sh("ntfs-3g", img, TMP + "/mnt"); sh("umount", TMP + "/mnt"); recover(img, s, list(fs_)[:1]); check("same disk is accepted after remounting", True)
     check("recover refuses a different disk", ev[-1]["t"] == "error")
 
     # --- the source is never modified

@@ -50,6 +50,8 @@ final class ScanModel: Identifiable {
 
     private(set) var recovering: Event?
     var summary: RecoverySummary?
+    /// Runs when the scan ends, even if this model is gone by then.
+    @ObservationIgnored var onEnd: @MainActor () -> Void = {}
     var error: String?
 
     @ObservationIgnored private var source: ScanSource?
@@ -105,8 +107,9 @@ final class ScanModel: Identifiable {
     private func start(_ args: [String]) {
         let engine = Engine()
         self.engine = engine
-        let handle = source?.handle
+        let (handle, onEnd) = (source?.handle, onEnd)
         Task { [weak self] in
+            defer { onEnd() }
             do {
                 try await engine.run(args, device: handle) { self?.take($0) }
                 self?.end(.finished)

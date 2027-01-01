@@ -4,7 +4,7 @@ Free file recovery for macOS, for Intel and Apple Silicon. It reads disks withou
 writing to them, tells you honestly what can be saved, and checks every file it recovers.
 
 - **By name and folder** from APFS, HFS+, exFAT, FAT and NTFS, also after a quick format or when the partition is gone
-- **By content** for about 45 file types when no name is left, each walked to its real end
+- **By content** for about 50 file types when no name is left, each walked to its real end
 - **From snapshots** for files deleted from the Mac's own disk
 - **Imaging** of failing disks, with retries around bad sectors and resume
 - Saved scans, previews, no account, no network access, no background service

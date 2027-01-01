@@ -30,11 +30,11 @@ final class AppModel {
         }
     }
     func scan(disk: Disk, quick: Bool) {
-        attempt { let m = ScanModel(source: try await .device(disk.id, title: disk.name)); m.scan(quick: quick); return m }
+        attempt { let m = ScanModel(source: try await .device(disk.id, title: disk.name)); m.onEnd = { self.sessions = Sessions.all() }; m.scan(quick: quick); return m }
     }
     func scan(image url: URL, quick: Bool = false) {
         page = nil
-        attempt { let m = ScanModel(source: try await .image(url)); m.scan(quick: quick); return m }
+        attempt { let m = ScanModel(source: try await .image(url)); m.onEnd = { self.sessions = Sessions.all() }; m.scan(quick: quick); return m }
     }
     func compare(_ s: Snapshot) {
         attempt { let m = ScanModel(source: try await s.mount(), snapshot: true); m.compareSnapshot(); return m }
@@ -70,6 +70,11 @@ struct XdiskApp: App {
             MainView()
                 .environment(model)
                 .frame(minWidth: 1060, minHeight: 560)
+                // A paused engine would otherwise outlive the app; a stopped one saves its results.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    model.scan?.stop()
+                    model.scan?.stopRecovery()
+                }
                 .task {
                     await model.reload()
                     // `xdisk --scan image.dmg` starts a scan straight away.
@@ -157,7 +162,7 @@ struct MainView: View {
         .confirmationDialog("Stop this scan?", isPresented: .constant(leaving != nil)) {
             Button("Stop Scan") { let p = leaving; leaving = nil; if let p { model.page = p } }
             Button("Keep Scanning", role: .cancel) { leaving = nil }
-        } message: { Text("To keep what has been found so far, press Stop in the scan first.") }
+        } message: { Text("What has been found so far stays under Saved Scans.") }
     }
 }
 

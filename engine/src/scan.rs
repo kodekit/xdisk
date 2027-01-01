@@ -45,9 +45,23 @@ pub struct Header {
     pub notes: Vec<String>,
 }
 
-/// Identifies a disk by its size and partition area.
+/// Identifies a disk by parts of its first sectors that mounting does not change.
 pub fn fingerprint(s: &Source) -> String {
-    format!("{:08x}", crc32(&s.get(0, 32768)))
+    let mut b = s.get(0, 1024);
+    if has(&b, 32, b"NXSB") {
+        b = b[72..88].to_vec(); // container UUID; the rest changes with every checkpoint
+    } else {
+        if has(&b, 3, b"EXFAT") {
+            b[106..108].fill(0); // dirty flag
+            b[112] = 0; // percent in use
+        } else {
+            (b[37], b[65]) = (0, 0); // FAT dirty flags
+        }
+        if !has(&b, 512, b"EFI PART") {
+            b.truncate(512);
+        }
+    }
+    format!("{:08x}", crc32(&b))
 }
 
 pub struct Part {
