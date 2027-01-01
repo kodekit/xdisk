@@ -28,7 +28,7 @@ pub fn emit(v: serde_json::Value) {
 }
 
 /// Parsers face hostile data; a bug in one must not end the scan.
-fn guard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+pub fn guard<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok().flatten()
 }
 

@@ -191,13 +191,14 @@ impl Rd for Map {
 pub struct Cached {
     dev: Disk,
     blocks: Mutex<(u64, Blocks)>,
+    keep: usize,
 }
 type Blocks = HashMap<u64, (u64, u64, Arc<Vec<u8>>)>;
 const BLOCK: u64 = 256 << 10;
-const KEEP: usize = 512;
 impl Cached {
-    pub fn new(dev: Disk) -> Disk {
-        Arc::new(Cached { dev, blocks: Mutex::new((0, HashMap::new())) })
+    /// `keep` is the number of 256 KB blocks to hold.
+    pub fn new(dev: Disk, keep: usize) -> Disk {
+        Arc::new(Cached { dev, keep, blocks: Mutex::new((0, HashMap::new())) })
     }
 }
 impl Dev for Cached {
@@ -235,10 +236,10 @@ impl Rd for Cached {
                 let b = self.dev.read(k * BLOCK, &mut v);
                 let v = Arc::new(v);
                 let mut g = self.blocks.lock().unwrap();
-                if g.1.len() >= KEEP {
+                if g.1.len() >= self.keep {
                     let mut ages: Vec<u64> = g.1.values().map(|e| e.0).collect();
                     ages.sort_unstable();
-                    let cut = ages[KEEP / 4];
+                    let cut = ages[self.keep / 4];
                     g.1.retain(|_, e| e.0 > cut);
                 }
                 let t = g.0;
@@ -263,6 +264,8 @@ pub struct Source {
     /// Where file systems are expected, and how the space came about.
     pub pieces: Vec<Piece>,
     pub notes: Vec<String>,
+    /// Settings of an array without metadata.
+    pub raid: String,
 }
 #[derive(Clone)]
 pub struct Piece {
@@ -275,7 +278,7 @@ pub struct Piece {
 impl Source {
     pub fn new(dev: Disk) -> Source {
         let size = dev.len();
-        Source { size, sector: dev.sector(), dev, bad: AtomicU64::new(0), pieces: vec![Piece { at: 0, len: size, title: String::new() }], notes: vec![] }
+        Source { size, sector: dev.sector(), dev, bad: AtomicU64::new(0), pieces: vec![Piece { at: 0, len: size, title: String::new() }], notes: vec![], raid: String::new() }
     }
     /// A single file, without looking inside it.
     pub fn plain(path: &str) -> io::Result<Source> {

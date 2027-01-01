@@ -66,6 +66,114 @@ pub struct Row {
     pub data: Vec<usize>,
 }
 
+const LAYOUT5: [&str; 6] = ["la", "ra", "ls", "rs", "first", "last"];
+const LAYOUT6: [&str; 9] = ["la", "ra", "ls", "rs", "first", "last", "zr", "nr", "nc"];
+
+/// An array described in words: `raid5,ls,64K,0/1/-/2,+1M`. The order lists the given
+/// disks by position, `-` being one that is missing; `+` is where data begins.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub g: Geom,
+    pub order: Vec<Option<usize>>,
+    pub offset: u64,
+}
+pub fn size_text(n: u64) -> String {
+    match n {
+        n if n > 0 && n % (1 << 20) == 0 => format!("{}M", n >> 20),
+        n if n > 0 && n % 1024 == 0 => format!("{}K", n >> 10),
+        n => n.to_string(),
+    }
+}
+fn size(s: &str) -> Option<u64> {
+    let (n, k) = match s.to_ascii_uppercase().strip_suffix(['K', 'M', 'G']) {
+        Some(n) => (n.to_string(), match s.as_bytes()[s.len() - 1].to_ascii_uppercase() {
+            b'K' => 10,
+            b'M' => 20,
+            _ => 30,
+        }),
+        None => (s.to_string(), 0),
+    };
+    n.parse::<u64>().ok()?.checked_mul(1 << k)
+}
+impl std::fmt::Display for Spec {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let g = &self.g;
+        let layout = match (g.level, g.layout) {
+            (5, n) => LAYOUT5[n as usize % 6].to_string(),
+            (6, n @ 0..=5) => LAYOUT6[n as usize].to_string(),
+            (6, n @ 8..=10) => LAYOUT6[n as usize - 2].to_string(),
+            (6, n) => format!("{}6", LAYOUT5[(n as usize - 16) % 6]),
+            (10, n) => format!("{}{}", if n & 255 > 1 { "n" } else if n >> 16 & 1 == 1 { "o" } else { "f" }, g.copies()),
+            _ => "-".into(),
+        };
+        let order: Vec<String> = self.order.iter().map(|d| d.map_or("-".into(), |d| d.to_string())).collect();
+        let level = if g.level < 0 { "linear".into() } else { format!("raid{}", g.level) };
+        write!(f, "{level},{layout},{},{}", size_text(g.chunk), order.join("/"))?;
+        if self.offset > 0 { write!(f, ",+{}", size_text(self.offset)) } else { Ok(()) }
+    }
+}
+impl std::str::FromStr for Spec {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Spec, String> {
+        let bad = |w: &str| format!("RAID settings: {w}. Example: raid5,ls,64K,0/1/-/2");
+        let p: Vec<&str> = s.split(',').map(str::trim).collect();
+        if p.len() < 4 {
+            return Err(bad("level, layout, stripe size and disk order are needed"));
+        }
+        let level = match p[0] {
+            "linear" => -1,
+            l => l.strip_prefix("raid").and_then(|n| n.parse().ok()).ok_or_else(|| bad("unknown level"))?,
+        };
+        let find = |t: &[&str], w: &str| t.iter().position(|x| *x == w).map(|i| i as u32);
+        let layout = match level {
+            5 => find(&LAYOUT5, p[1]),
+            6 => match p[1].strip_suffix('6') {
+                Some(l) => find(&LAYOUT5[..5], l).map(|i| i + 16),
+                None => find(&LAYOUT6, p[1]).map(|i| if i > 5 { i + 2 } else { i }),
+            },
+            10 => p[1].get(1..).and_then(|n| n.parse::<u32>().ok()).filter(|n| (2..=16).contains(n)).and_then(|n| match &p[1][..1] {
+                "n" => Some(0x100 | n),
+                "f" => Some(n << 8 | 1),
+                "o" => Some(0x10000 | n << 8 | 1),
+                _ => None,
+            }),
+            0 => Some(2),
+            _ => Some(0),
+        }
+        .ok_or_else(|| bad("unknown layout"))?;
+        let order = p[3].split('/').map(|d| if d == "-" { Ok(None) } else { d.parse().map(Some).map_err(|_| bad("unreadable disk order")) }).collect::<Result<Vec<_>, _>>()?;
+        let offset = match p.get(4) {
+            Some(o) => size(o.trim_start_matches('+')).ok_or_else(|| bad("unreadable start offset"))?,
+            None => 0,
+        };
+        let g = Geom { level, layout, chunk: size(p[2]).ok_or_else(|| bad("unreadable stripe size"))?, disks: order.len() };
+        let mut used: Vec<usize> = order.iter().flatten().copied().collect();
+        let n = used.len();
+        used.sort_unstable();
+        used.dedup();
+        if !g.valid() || used.len() != n {
+            return Err(bad("these values do not fit together"));
+        }
+        Ok(Spec { g, order, offset })
+    }
+}
+impl Spec {
+    pub fn build(&self, disks: &[Disk]) -> Option<Raid> {
+        if self.order.iter().flatten().any(|d| *d >= disks.len()) {
+            return None;
+        }
+        let m: Vec<Option<Disk>> = self.order.iter().map(|d| d.map(|d| crate::source::Map::slice(&disks[d], self.offset, u64::MAX))).collect();
+        let sizes = m.iter().map(|d| d.as_ref().map_or(0, |d| d.len())).collect();
+        Raid::new(self.g, m, sizes, None)
+    }
+    pub fn title(&self) -> String {
+        let n = self.order.iter().filter(|d| d.is_none()).count();
+        let name = if self.g.level < 0 { "Disks joined end to end".into() } else { format!("RAID {}, {} stripes", self.g.level, size_text(self.g.chunk)) };
+        let name = if self.g.level == 1 { "RAID 1 mirror".into() } else { name };
+        if n > 0 { format!("{name}, {n} disk missing") } else { name }
+    }
+}
+
 impl Geom {
     pub fn parity(&self) -> usize {
         match self.level {
@@ -159,23 +267,30 @@ impl Geom {
         }
         (0..self.disks).map(|i| (q + 1 + i) % self.disks).filter(|&i| i != p && i != q).position(|i| i == disk).unwrap_or(0)
     }
-    /// Array address of byte `off` of member `disk`; None for parity.
-    pub fn address(&self, disk: usize, off: u64) -> Option<u64> {
+    /// For each member position, which data chunk of the row it holds, by row number
+    /// modulo the table's length. None is parity.
+    pub fn table(&self) -> Vec<Vec<Option<u64>>> {
+        let period = if self.level == 6 && self.layout >= 16 { self.disks - 1 } else { self.disks };
+        let period = if matches!(self.level, 0 | 4) { 1 } else { period };
+        (0..period as u64).map(|s| {
+            let r = self.row(s);
+            (0..self.disks).map(|d| r.data.iter().position(|&x| x == d).map(|i| i as u64)).collect()
+        }).collect()
+    }
+    /// Array address of byte `off` of the member in position `slot`; None for parity.
+    pub fn address(&self, t: &[Vec<Option<u64>>], slot: usize, off: u64) -> Option<u64> {
         match self.level {
             1 => Some(off),
-            0 | 4 | 5 | 6 => {
-                let (s, o) = (off / self.chunk, off % self.chunk);
-                let w = (self.disks - self.parity()) as u64;
-                let i = if self.level == 0 { disk } else { self.row(s).data.iter().position(|&d| d == disk)? };
-                Some((s * w + i as u64) * self.chunk + o)
-            }
-            10 if self.layout >> 8 == 1 => {
-                // near copies
+            10 => {
                 let near = (self.layout & 255) as u64;
-                let slot = off / self.chunk * self.disks as u64 + disk as u64;
-                Some(slot / near * self.chunk + off % self.chunk)
+                let n = off / self.chunk * self.disks as u64 + slot as u64;
+                Some(n / near * self.chunk + off % self.chunk)
             }
-            _ => None,
+            _ => {
+                let s = off / self.chunk;
+                let i = t[(s % t.len() as u64) as usize][slot]?;
+                Some((s * (self.disks - self.parity()) as u64 + i) * self.chunk + off % self.chunk)
+            }
         }
     }
 }
@@ -416,6 +531,15 @@ mod tests {
             m
         }
     }
+    #[test]
+    fn spec_text() {
+        for t in ["raid5,ls,64K,0/1/-/2", "raid6,nr,1M,0/1/2/3/4,+1M", "raid6,la6,4K,3/1/2/0", "raid10,f2,512K,1/0/2", "raid10,o2,512K,1/0/2", "raid10,n2,512K,1/0/2/3", "raid1,-,0,0/1", "raid0,-,512,0/1", "linear,-,0,1/0"] {
+            assert_eq!(t.parse::<Spec>().unwrap().to_string(), t);
+        }
+        for t in ["", "raid5", "raid5,ls,64K,0/0/1", "raid5,ls,0,0/1/2", "raid7,ls,64K,0/1/2", "raid6,ls,64K,0/1/2", "raid5,ls,64K,x/1"] {
+            assert!(t.parse::<Spec>().is_err(), "{t}");
+        }
+    }
     /// Build an array by the same row map, drop every allowed set of members, read back.
     #[test]
     fn rebuild_every_loss() {
@@ -439,7 +563,7 @@ mod tests {
                         m[d][s * chunk..][..chunk].copy_from_slice(c);
                         xor(&mut p, c);
                         mul_xor(&mut q, c, pow2(g.power(&r, d)));
-                        assert_eq!(g.address(d, (s * chunk) as u64 + 3), Some(((s * w + i) * chunk) as u64 + 3));
+                        assert_eq!(g.address(&g.table(), d, (s * chunk) as u64 + 3), Some(((s * w + i) * chunk) as u64 + 3));
                     }
                     m[r.p.unwrap()][s * chunk..][..chunk].copy_from_slice(&p);
                     if let Some(x) = r.q {

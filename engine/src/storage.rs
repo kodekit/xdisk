@@ -1,7 +1,7 @@
 //! Puts storage together before scanning: Linux md RAID, LVM2 and thin pools, nested in
 //! any order, as NAS boxes do. The result is one address space for the scanner.
 
-use crate::raid::{Geom, Raid};
+use crate::raid::{Geom, Raid, Spec};
 use crate::source::{Cached, Dev, Disk, FileDev, Map, Piece, Rd, Source};
 use crate::util::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -25,11 +25,44 @@ pub fn device(spec: &str) -> io::Result<Disk> {
 }
 
 /// Everything named on the command line, assembled.
-pub fn open(specs: &[String], _raid: &str) -> io::Result<Source> {
+/// `raid` describes an array without metadata; empty means find out.
+pub fn open(specs: &[String], raid: &str) -> io::Result<Source> {
+    let bad = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
     if specs.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "--source is required"));
     }
-    Ok(compose(specs.iter().map(|s| device(s)).collect::<io::Result<_>>()?))
+    let disks = specs.iter().map(|s| device(s)).collect::<io::Result<Vec<_>>>()?;
+    if !raid.is_empty() && raid != "none" {
+        let s: Spec = raid.parse().map_err(bad)?;
+        if s.build(&disks).is_none() {
+            return Err(bad("The RAID settings do not fit the disks given.".into()));
+        }
+        let mut src = compose(disks, Some(&s));
+        src.raid = raid.into();
+        return Ok(src);
+    }
+    let src = compose(disks.clone(), None);
+    if raid == "none" || disks.len() < 2 || src.pieces.iter().any(|p| !p.title.starts_with("Disk ")) {
+        return Ok(src);
+    }
+    // Several disks, none of which says what it belongs to.
+    let phase = |s: &str| crate::scan::emit(serde_json::json!({"t":"phase","name":s}));
+    match crate::detect::run(&disks, &phase).first() {
+        Some(f) if f.sure => {
+            let mut s = compose(disks, Some(&f.spec));
+            s.raid = f.spec.to_string();
+            s.notes.insert(0, format!("No array information was left. The disks were put together from their contents: {} ({} of {} sampled blocks and {} test files agree).", f.spec.title(), f.agree, f.of, f.files));
+            Ok(s)
+        }
+        f => {
+            let mut s = src;
+            s.notes.push(match f {
+                Some(f) => format!("The disks may form an array ({}), but the evidence is thin, so they were scanned one by one. Choose the RAID settings yourself to scan them together.", f.spec.title()),
+                None => "The disks show no sign of belonging together and were scanned one by one.".into(),
+            });
+            Ok(s)
+        }
+    }
 }
 
 struct Region {
@@ -101,9 +134,15 @@ pub fn partitions(src: &dyn Rd) -> Vec<Part> {
 
 /// Examine the disks, assemble what belongs together, and lay everything out.
 /// With nothing to assemble a single disk comes back unchanged.
-pub fn compose(disks: Vec<Disk>) -> Source {
+pub fn compose(disks: Vec<Disk>, raid: Option<&Spec>) -> Source {
     let single = disks.len() == 1;
     let mut nodes: Vec<Node> = disks.iter().map(|d| Node { dev: d.clone(), title: String::new(), used: Ranges::default(), made: false }).collect();
+    if let Some((s, r)) = raid.and_then(|s| Some((s, s.build(&disks)?))) {
+        for d in s.order.iter().flatten() {
+            nodes[*d].used.push(0, disks[*d].len());
+        }
+        nodes.push(Node { dev: Arc::new(r), title: s.title(), used: Ranges::default(), made: true });
+    }
     let mut notes = vec![];
     let (mut seen_md, mut seen_vg) = (HashSet::new(), HashSet::new());
     // Arrays may hold volume groups and the other way round; go on until nothing is new.
@@ -720,7 +759,7 @@ fn thin(meta: &Disk, data: &Disk, id: u64, chunk: u64, len: u64) -> Option<Disk>
     if le64(&sb, 32) != 27022010 || chunk == 0 {
         return None;
     }
-    let meta = Cached::new(meta.clone());
+    let meta = Cached::new(meta.clone(), 256);
     let mut root = None;
     walk(&meta, le64(&sb, 320), 0, &mut |k, v| {
         if k == id {

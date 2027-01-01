@@ -14,9 +14,12 @@ def engine(*a, ok=True):
     if ok and r.returncode: sys.exit(f"engine failed: {ev[-1:]} {r.stderr}")
     return ev
 
+def sources(img):
+    return [x for p in ([img] if isinstance(img, str) else img) for x in ("--source", p)]
+
 def scan(img, *a):
     s = os.path.join(TMP, "s.xdisk")
-    ev = engine("scan", "--source", img, "--session", s, *a)
+    ev = engine("scan", *sources(img), "--session", s, *a)
     files = {}
     for e in ev:
         if e["t"] == "files": files.update({f["id"]: f for f in e["items"]})
@@ -27,7 +30,7 @@ def scan(img, *a):
 
 def recover(img, s, ids=None):
     d = os.path.join(TMP, "out"); shutil.rmtree(d, ignore_errors=True)
-    ev = engine("recover", "--session", s, "--source", img, "--dest", d, *(["--ids", ",".join(map(str, ids))] if ids else []))
+    ev = engine("recover", "--session", s, *sources(img), "--dest", d, *(["--ids", ",".join(map(str, ids))] if ids else []))
     root = ev[-1]["folder"]
     return root, ev[-1], list(csv.DictReader(open(glob.glob(root + "/*.csv")[0])))
 

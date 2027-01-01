@@ -45,6 +45,28 @@ impl Volume {
     }
 }
 
+/// Does a file's structure hold from end to end? None if its type cannot tell.
+pub fn contents(src: &Source, f: &FileRec) -> Option<bool> {
+    let rd = crate::model::FileRd::new(src, f);
+    let n = rd.len();
+    if n > 256 << 20 || f.blocked.is_some() {
+        return None;
+    }
+    if !crate::carve::magic_ok(&f.ext, &rd.get(0, 4096.min(n) as usize))? {
+        return Some(false);
+    }
+    let h = crate::carve::detect(&rd.get(0, 512.min(n) as usize)).and_then(|k| crate::carve::validate(k, &crate::source::Win::new(&rd, 0, n)));
+    match h {
+        // Whole, but another length: a different file, or something appended.
+        Some(h) if h.complete && h.len.abs_diff(n) > 8 => None,
+        h => Some(h.is_some_and(|h| h.complete)),
+    }
+}
+/// Is this the beginning of a volume?
+pub fn known(b: &[u8]) -> bool {
+    has(b, 3, b"EXFAT   ") || has(b, 3, b"NTFS    ") || has(b, 32, b"NXSB") || has(b, 1024, b"H+") || has(b, 1024, b"HX") || b.starts_with(b"XFSB") || ext::is_super(slice(b, 1024, 1024))
+}
+
 /// Identify and parse the filesystem whose first byte is at `base`.
 pub fn open(src: &Source, base: u64) -> Option<Volume> {
     let b = src.get(base, 4096);

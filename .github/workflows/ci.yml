@@ -2,6 +2,7 @@ name: CI
 on:
   push:
   workflow_dispatch:
+concurrency: {group: "${{ github.ref }}", cancel-in-progress: true}
 permissions:
   contents: read
 jobs:
@@ -12,6 +13,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y mtools ntfs-3g dosfstools ffmpeg p7zip-full
       - run: cd engine && cargo test --locked && cargo build --release --locked
       - run: sudo python3 tests/linux.py
+  storage-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env: {KEEP: /tmp/kept}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg p7zip-full mtools ntfs-3g dosfstools mdadm lvm2 thin-provisioning-tools btrfs-progs xfsprogs linux-modules-extra-$(uname -r)
+      - run: cargo build --release --locked --manifest-path engine/Cargo.toml
+      - run: sudo -E python3 tests/volumes.py
+      - if: success() || failure()
+        run: sudo -E python3 tests/raid.py
+      - if: success() || failure()
+        run: for m in raid456 raid10 raid1 raid0 linear dm_mod dm_thin_pool dm_raid; do sudo modprobe $m || echo "no $m"; done; sudo -E SHOW=1 python3 tests/storage.py
   engine-macos:
     strategy:
       fail-fast: false
