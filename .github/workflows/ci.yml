@@ -1,17 +1,49 @@
-name: ci
-on: push
+name: CI
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  ab:
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
-    runs-on: macos-26-intel
-    timeout-minutes: 25
+  engine-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin; app/build.sh >/dev/null 2>&1; ls dist; bash tests/ab.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - run: sudo apt-get update && sudo apt-get install -y mtools ntfs-3g dosfstools ffmpeg p7zip-full
+      - run: cd engine && cargo test --locked && cargo build --release --locked
+      - run: sudo python3 tests/linux.py
+  engine-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env: {KEEP: kept}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked --manifest-path engine/Cargo.toml
+      - run: mkdir kept; python3 tests/corpus.py kept/corpus; python3 tests/macos.py
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: "failed-images-${{ matrix.os }}", path: kept}
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; uname -m; app/build.sh
+      - name: Check the engine exactly as shipped
+        run: XDISK_ENGINE="$PWD/dist/xdisk.app/Contents/MacOS/xdisk-engine" python3 tests/macos.py compressed_image
+      - run: tests/gui.sh shots
+      - if: success() || failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: ab-${{ matrix.n }}
+          name: xdisk-${{ matrix.os }}
           path: |
-            *.log
-            *.png
+            dist/*.dmg
+            shots

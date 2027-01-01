@@ -177,6 +177,8 @@ struct ResultsView: View {
         }.padding(.horizontal, 16).padding(.vertical, 10)
     }
     private func chooseFolder() {
+        // `xdisk -RecoverTo FOLDER` answers the question in advance.
+        if let d = UserDefaults.standard.string(forKey: "RecoverTo") { return scan.recover(to: URL(fileURLWithPath: d)) }
         let p = NSOpenPanel()
         (p.canChooseFiles, p.canChooseDirectories, p.canCreateDirectories) = (false, true, true)
         p.message = "Choose a folder on a different disk from the one you are recovering."
