@@ -143,10 +143,14 @@ struct RaidView: View {
             VStack(spacing: 0) {
                 Divider()
                 HStack {
-                    if raid.mode == .automatic {
+                    if let step = raid.step {
+                        ProgressView().controlSize(.small)
+                        Text(step).foregroundStyle(.secondary)
+                        Button("Stop") { raid.stop() }
+                    } else if raid.mode == .automatic {
                         Button("Check") {
                             Task { do { try await raid.check(model.disks) } catch is CancellationError {} catch { model.error = error.localizedDescription } }
-                        }.disabled(raid.count < 2 || raid.step != nil).help("Find out how the disks belong together")
+                        }.disabled(raid.count < 2).help("Find out how the disks belong together")
                     }
                     Spacer(minLength: 20)
                     Group {
@@ -162,16 +166,7 @@ struct RaidView: View {
     }
 
     @ViewBuilder private var automatic: some View {
-        if let step = raid.step {
-            HStack {
-                ProgressView().controlSize(.small)
-                Text(step).foregroundStyle(.secondary)
-                Spacer()
-                Button("Stop") { raid.stop() }
-            }
-        } else {
-            Text("Linux, Synology, QNAP and LVM arrays describe themselves. For others, xdisk compares the contents.").foregroundStyle(.secondary).id("found")
-        }
+        Text("Linux, Synology, QNAP and LVM arrays describe themselves. For others, xdisk compares the contents.").foregroundStyle(.secondary).id("found")
         if raid.checked {
             ForEach(raid.volumes, id: \.self) { v in LabeledContent(v.title, value: v.size.formatted(.byteCount(style: .file))) }
             if !raid.layouts.isEmpty {
