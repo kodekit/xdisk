@@ -44,7 +44,7 @@ type) or *damaged*. `recovery-report.csv` in the recovery folder lists every fil
 ## Limits
 
 - Not supported: ZFS, ReFS, Windows Storage Spaces and dynamic disks, Drobo, Fusion Drives, and encrypted volumes (FileVault, APFS encrypted, BitLocker, LUKS). On Linux, open LUKS with `cryptsetup open --readonly` and scan the result.
-- ZFS is what TrueNAS uses, and QNAP's QuTS hero. Use its snapshots through the share. QNAP's QTS and Synology use ext4 or Btrfs on md and LVM, which are supported.
+- ZFS is what TrueNAS uses, and QNAP's QuTS hero. Use its snapshots through the share. Synology (ext4 or Btrfs) and QNAP's QTS (ext4) build on Linux md and LVM, which are supported. This was tested on arrays of the same construction made with Linux's own tools, not on a NAS of either brand. QNAP changes LVM for its thin volumes and tiering; those may not assemble.
 - Btrfs RAID 5/6 needs all its disks; the parity is not used for a missing one. (Synology does not use it: it puts Btrfs on an md array, which may miss disks.)
 - ext4 erases a deleted file's block list, and newer Linux its name. xdisk takes both from the journal, so the sooner after the deletion, the more comes back with names. The rest is found by content.
 - XFS keeps old block lists but not exact sizes. Where the log no longer has the size, the end is taken from the contents, or from the last byte that is not zero.
