@@ -10,7 +10,13 @@ if not SHARED: corpus.build(src)
 H = hashes(src)
 
 def attach(img, *a):
-    p = plistlib.loads(subprocess.run(["hdiutil", "attach", "-plist", "-nobrowse", "-noautofsck", *a, img], check=True, capture_output=True).stdout)["system-entities"]
+    # hdiutil sometimes fails for a moment when several images are attached at once.
+    for i in range(5):
+        r = subprocess.run(["hdiutil", "attach", "-plist", "-nobrowse", "-noautofsck", *a, img], capture_output=True)
+        if r.returncode == 0: break
+        print("  hdiutil attach:", r.stderr.decode().strip()); time.sleep(3)
+    else: sys.exit(f"cannot attach {img}")
+    p = plistlib.loads(r.stdout)["system-entities"]
     disk = min((e["dev-entry"] for e in p), key=lambda d: (len(d), d))
     return disk, next((e["mount-point"] for e in p if e.get("mount-point")), None)
 def detach(disk):
